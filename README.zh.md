@@ -1,12 +1,17 @@
 # dsh-scoped-rules
 
-[English](README.md)
+[English](README.md) | 中文 | [更新日志](CHANGELOG.md)
+
+[![npm](https://img.shields.io/npm/v/dsh-scoped-rules)](https://www.npmjs.com/package/dsh-scoped-rules)
+[![CI](https://github.com/YohannHommet/dsh-scoped-rules/actions/workflows/ci.yml/badge.svg)](https://github.com/YohannHommet/dsh-scoped-rules/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![DSH 0.2.2-rc.5+](https://img.shields.io/badge/DSH-0.2.2--rc.5%2B-4d6bfe)](https://www.npmjs.com/package/@deepseek-ai/dsh)
 
 为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）智能体提供按路径生效的 Markdown 规则。
 
 把 Markdown 文件放进 `.agents/rules/` 文件夹：可以放在主目录、某个项目中，或放在包含多个项目的上层文件夹中。每个智能体（包括子智能体）都会获得其工作目录所在文件夹的规则。frontmatter 中带有 `paths:` 通配符的规则，只有在智能体读取、写入或编辑了匹配的文件之后才会加载；例如 Go 代码规范，在智能体打开 Go 代码之前不会进入上下文。
 
-DSH 已经会加载 `AGENTS.md` 和 `CLAUDE.md`。本插件补充按主题、按文件类型拆分的规则，与其他工具中的 `.claude/rules/`、`.cursor/rules/` 用法相同。
+DSH 已经会加载 `AGENTS.md` 和 `CLAUDE.md`。本插件补充按主题、按文件类型拆分的规则，与其他工具中的 `.claude/rules/`、`.cursor/rules/` 用法相同。它不添加任何工具，也不修改系统提示词：规则在开始适用时以一条消息的形式加入，子智能体同样如此。
 
 ![DSH headless 运行示例：始终生效的规则先加载，读取 .go 文件后再加载 Go 规则](docs/screenshot-headless.png)
 
@@ -22,7 +27,38 @@ dsh plugin --profile web add dsh-scoped-rules
 
 在 Web 界面中：**插件** > **添加插件**，然后输入 `dsh-scoped-rules`。
 
-需要 DSH 0.2.x（0.2.2-rc.5 起）。插件只读取规则文件：不会额外发起模型请求、网络请求，也不会写文件。
+通过 Web 界面安装后，插件无需重启即可生效。通过命令行安装后，如果该 profile 正在运行，请重启它。已打开的会话会在下一步获得规则。
+
+要求：
+
+- DSH 0.2.x（0.2.2-rc.5 起）。测试基于 0.2.2-rc.5 的 DSH 依赖包和最新的 0.2.3 预发布版本运行；端到端检查在 DSH 0.2.3-alpha.2 上完成。
+- Node 24（24.22.3 起）或 Node 26.13.1 及更高版本，与 DSH 支持的版本一致。
+- 插件只读取规则文件：不会额外发起模型请求、网络请求，也不会写文件。
+
+## 快速上手
+
+1. 安装插件（见上文）。
+2. 在一个项目中添加一条始终生效的规则和一条 Go 规则：
+
+   ```sh
+   mkdir -p .agents/rules
+   cat > .agents/rules/workflow.md <<'EOF'
+   # 工作流程
+
+   在宣布任务完成之前，先运行相关范围内的测试。
+   EOF
+   cat > .agents/rules/go.md <<'EOF'
+   ---
+   paths: ["**/*.go"]
+   ---
+   # Go
+
+   用 %w 包装错误。
+   EOF
+   ```
+
+3. 在该项目中开启一个会话并提问："现在有哪些规则适用于你？"智能体只会列出工作流程规则。
+4. 让它读取项目中的一个 `.go` 文件，然后再问一次。这时 Go 规则也会列出。
 
 ## 编写规则
 
@@ -98,6 +134,38 @@ paths:
 - 下一条注入消息会用一行说明：`Rules no longer apply: <rule>; <rule>. Ignore them from now on.`
 - 智能体不再访问某条规则对应的文件，并不会撤回该规则。在同一个项目中，规则只增不减。
 
+## 智能体看到的内容
+
+新规则以一条用户消息的形式加入，位于当前步骤的消息之后：
+
+```text
+<system-reminder>
+
+The following rules apply to your work. Follow them like workspace instructions: a more specific rule wins over a broader one, and none overrides system, developer or direct user instructions.
+
+Rule from: ~/.agents/rules/workflow.md (always applies)
+
+<规则正文>
+
+Rule from: ~/code/shop/.agents/rules/go.md (applies to: **/*.go)
+
+<规则正文>
+
+</system-reminder>
+```
+
+同一条消息还可能包含：
+
+- `Updated rule from: <path>`：规则文件已变更。
+- `Rules no longer apply: <rule>; <rule>. Ignore them from now on.`
+- `Rules not loaded: <rule> (message budget reached); <rule> (over the per-file limit). Read the file when its subject comes up.`
+
+开销：
+
+- 上下文：每条规则在一个会话中只进入上下文一次，只有在规则变更或被上下文压缩丢弃后才会再次进入。一条消息最多 `maxBytes` 字节。
+- 提示词缓存：这条消息加入当前步骤，之前的消息和系统提示词都不会改变。
+- 时间：每一步会列出规则文件夹，并检查每个规则文件的大小和修改时间；未变更的文件不会重复读取。在 Linux 上实测：4 个规则文件约 6 毫秒/步，51 个约 18 毫秒/步。
+
 ## 配置
 
 可在插件设置中修改，或在 profile 的 `cordis.patch.yml` 中修改 `scoped-rules` 这一行。
@@ -130,14 +198,19 @@ paths:
 - 每一步最多加载 512 个规则文件，所有规则文件夹合计。主目录的规则文件夹最先读取，因此其中最多 512 条规则总能加载。其余文件会报告一次，不会加载。
 - 规则文本不会关闭其所在的提醒框：规则正文、通配符或路径中的 `system-reminder` 结束标签都会被转义，包括带空格的变体。这只保护提醒框本身，规则文本仍然是给智能体的指令。
 
-## 开销
+## 故障排查
 
-- 上下文：每条已加载的规则只进入上下文一次，每一步受 `maxBytes` 限制。
-- 时间：每一步会列出规则文件夹，并检查每个规则文件的大小和修改时间；未变更的文件不会重复读取。在 Linux 上实测：4 个规则文件约 6 毫秒/步，51 个约 18 毫秒/步。
+| 现象 | 原因与处理 |
+|---|---|
+| 带 `paths:` 的规则始终不加载 | 只有 `read`、`write`、`edit` 算作访问，用 `cat` 打开的文件不算。通配符相对于规则文件夹所属目录匹配。`*` 和 `**` 不匹配以 `.` 开头的名称：请写 `.github/**`。 |
+| 某条规则完全不加载 | 在 DSH 日志中查找 `scoped-rules: skipped <path>: <reason>`。名称以 `.` 或 `_` 开头的文件，以及匹配 `exclude` 的文件，会被静默跳过。 |
+| 克隆仓库的规则没有加载 | 默认 `outsideWorkspace: false` 时，只有工作目录的上层文件夹以及通往被访问文件的文件夹才算数。请在该仓库中开启会话。 |
+| `(message budget reached)` | 调大 `maxBytes`，或给规则加上 `paths:`，减少同时加载的规则。 |
+| `(over the per-file limit)` | 文件超过了 `maxFileBytes`。拆分文件或调大上限。 |
+| 修改了某条规则 | 下一步会重新加载，并标记为 `Updated rule`。 |
+| 复用 Claude Code 的规则 | 将 `rulesDir` 设为 `.claude/rules`。 |
 
-## 错误
-
-无法读取或未通过[信任](#信任)检查的规则文件夹或规则文件会被跳过，并在 DSH 日志中报告一次（`scoped-rules: skipped <path>: <reason>`），其他规则照常加载。如果无法解析工作目录，这一步不加载新规则，被访问的文件会在下一步重试。如果规则加入后这一步被取消，下一个实际运行的步骤会再次加入。插件不会阻塞智能体。
+无法读取或未通过[信任](#信任)检查的规则文件夹或规则文件，会在 DSH 日志中报告一次，其他规则照常加载。如果无法解析工作目录，这一步不加载新规则，被访问的文件会在下一步重试。如果规则加入后这一步被取消，下一个实际运行的步骤会再次加入。插件不会阻塞智能体。
 
 ## 开发
 
@@ -153,12 +226,15 @@ pnpm test
 
 在 DSH 中试用本地检出：**插件** > **添加插件**，填入检出目录的绝对路径。
 
-发布新版本：
+<details>
+<summary>发布新版本</summary>
 
 1. 为 `CHANGELOG.md` 中的条目加上日期：`## [X.Y.Z] - YYYY-MM-DD`。发布流程会拒绝没有日期的条目。
 2. 从 `main` 上的提交推送标签 `vX.Y.Z`。发布流程会检查、打包并发布到 npm，然后发布 GitHub release。
 3. 发布流程会等待 npm 将该版本作为 `latest` 提供，且其 tarball 可以下载。
 4. 提交到插件列表之前，先在一个干净的 DSH profile 中安装一次。
+
+</details>
 
 ## 许可证
 

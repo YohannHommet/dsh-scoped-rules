@@ -1,12 +1,17 @@
 # dsh-scoped-rules
 
-[中文](README.zh.md)
+English | [中文](README.zh.md) | [Changelog](CHANGELOG.md)
+
+[![npm](https://img.shields.io/npm/v/dsh-scoped-rules)](https://www.npmjs.com/package/dsh-scoped-rules)
+[![CI](https://github.com/YohannHommet/dsh-scoped-rules/actions/workflows/ci.yml/badge.svg)](https://github.com/YohannHommet/dsh-scoped-rules/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![DSH 0.2.2-rc.5+](https://img.shields.io/badge/DSH-0.2.2--rc.5%2B-4d6bfe)](https://www.npmjs.com/package/@deepseek-ai/dsh)
 
 Path-scoped Markdown rules for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) agents.
 
 Put Markdown files in `.agents/rules/` folders: in your home directory, in a project, or in a folder that holds several projects. Every agent, subagents included, gets the rules of the folders it works under. A rule with `paths:` globs in its frontmatter loads only once the agent reads, writes or edits a matching file, so a Go style guide stays out of the context until the agent opens Go code.
 
-DSH already loads `AGENTS.md` and `CLAUDE.md`. This plugin adds rules split by topic and by file type, the way `.claude/rules/` and `.cursor/rules/` work in other tools.
+DSH already loads `AGENTS.md` and `CLAUDE.md`. This plugin adds rules split by topic and by file type, the way `.claude/rules/` and `.cursor/rules/` work in other tools. It adds no tool and does not change the system prompt: a rule arrives as a message when it starts to apply, in subagents too.
 
 ![A headless DSH run: the always-on rule loads first, the Go rule after the agent reads a .go file](docs/screenshot-headless.png)
 
@@ -22,7 +27,38 @@ dsh plugin --profile web add dsh-scoped-rules
 
 In the Web UI: **Plugins** > **Add plugin**, then enter `dsh-scoped-rules`.
 
-It needs DSH 0.2.x, from 0.2.2-rc.5 on. No model request, network call or file write is added: the plugin only reads rule files.
+Installed from the Web UI, the plugin starts without a restart. After a command-line install, restart the profile if it is running. Sessions already open get their rules at their next step.
+
+Requirements:
+
+- DSH 0.2.x, from 0.2.2-rc.5 on. The tests run against the 0.2.2-rc.5 DSH packages and the newest 0.2.3 prerelease; the end-to-end check ran on DSH 0.2.3-alpha.2.
+- Node 24 from 24.22.3, or Node 26.13.1 or later: the versions DSH supports.
+- No model request, network call or file write is added: the plugin only reads rule files.
+
+## Quick start
+
+1. Install the plugin (above).
+2. In a project, add an always-on rule and a Go rule:
+
+   ```sh
+   mkdir -p .agents/rules
+   cat > .agents/rules/workflow.md <<'EOF'
+   # Workflow
+
+   Run the scoped tests before saying a task is done.
+   EOF
+   cat > .agents/rules/go.md <<'EOF'
+   ---
+   paths: ["**/*.go"]
+   ---
+   # Go
+
+   Wrap errors with %w.
+   EOF
+   ```
+
+3. Start a session in that project and ask: "Which rules apply to you right now?" The agent names the workflow rule only.
+4. Ask it to read a `.go` file of the project, then ask again. The Go rule is now listed too.
 
 ## Write a rule
 
@@ -98,6 +134,38 @@ A loaded rule is withdrawn when it no longer applies:
 - The next injected message says so in one line: `Rules no longer apply: <rule>; <rule>. Ignore them from now on.`
 - A rule is never withdrawn because the agent stopped touching its files. Within one project, rules only add up.
 
+## What the agent sees
+
+New rules arrive as one user message, added after the messages of the current step:
+
+```text
+<system-reminder>
+
+The following rules apply to your work. Follow them like workspace instructions: a more specific rule wins over a broader one, and none overrides system, developer or direct user instructions.
+
+Rule from: ~/.agents/rules/workflow.md (always applies)
+
+<rule text>
+
+Rule from: ~/code/shop/.agents/rules/go.md (applies to: **/*.go)
+
+<rule text>
+
+</system-reminder>
+```
+
+The same message may also carry:
+
+- `Updated rule from: <path>` for a rule whose file changed.
+- `Rules no longer apply: <rule>; <rule>. Ignore them from now on.`
+- `Rules not loaded: <rule> (message budget reached); <rule> (over the per-file limit). Read the file when its subject comes up.`
+
+Cost:
+
+- Context: each rule enters the context once per session, again only when it changes or compaction dropped it. One message holds at most `maxBytes`.
+- Prompt cache: the message joins the current step. Earlier messages and the system prompt do not change.
+- Time: each agent step lists the rules folders and checks each rule file's size and modification time; unchanged files are not read again. Measured on Linux: about 6 ms per step with 4 rule files, 18 ms with 51.
+
 ## Configuration
 
 Set these in the plugin's settings, or in the profile's `cordis.patch.yml` row `scoped-rules`.
@@ -130,14 +198,19 @@ Limits that hold whatever a repository contains:
 - One step loads at most 512 rule files, across all rules folders. The home rules folder is read first, so up to 512 of its rules always fit. The rest is reported once and not loaded.
 - Rule text does not close the reminder frame it is injected in: a closing `system-reminder` tag inside a rule, a glob or a path is escaped, spacing variants included. This guards the frame only; the rule text itself still instructs the agent.
 
-## Cost
+## Troubleshooting
 
-- Context: each loaded rule enters the context once, capped by `maxBytes` per step.
-- Time: each agent step lists the rules folders and checks each rule file's size and modification time; unchanged files are not read again. Measured on Linux: about 6 ms per step with 4 rule files, 18 ms with 51.
+| Symptom | Cause and fix |
+|---|---|
+| A `paths:` rule never loads | Only `read`, `write` and `edit` count; a file opened with `cat` does not. Globs match relative to the directory that owns the rules folder. `*` and `**` skip names starting with a dot: write `.github/**`. |
+| A rule never loads at all | Look in the DSH log for `scoped-rules: skipped <path>: <reason>`. Names starting with `.` or `_`, and files matching `exclude`, are skipped without a message. |
+| A cloned repository's rules do not load | With the default `outsideWorkspace: false`, only the working directory's parents and the folders down to a touched file count. Start the session in that repository. |
+| `(message budget reached)` | Raise `maxBytes`, or give rules a `paths:` so fewer load at once. |
+| `(over the per-file limit)` | The file is larger than `maxFileBytes`. Split it or raise the limit. |
+| A rule was edited | It loads again at the next step, marked `Updated rule`. |
+| Reuse Claude Code rules | Set `rulesDir` to `.claude/rules`. |
 
-## Errors
-
-A rules folder or a rule file that cannot be read, or that fails a [Trust](#trust) check, is skipped and reported once in the DSH log (`scoped-rules: skipped <path>: <reason>`); the other rules still load. If the working directory cannot be resolved, the step runs without new rules, and the touched files are retried at the next step. If a step is cancelled after the rules were added, the next step that runs adds them again. The plugin never blocks an agent.
+A rules folder or rule file that cannot be read, or that fails a [Trust](#trust) check, is reported once in the DSH log; the other rules still load. If the working directory cannot be resolved, the step runs without new rules, and the touched files are retried at the next step. If a step is cancelled after the rules were added, the next step that runs adds them again. The plugin never blocks an agent.
 
 ## Development
 
@@ -153,12 +226,15 @@ Node 24 from 24.22.3, or Node 26.13.1 or later: the versions DSH supports. The t
 
 To try a checkout in DSH: **Plugins** > **Add plugin** with the checkout's absolute path.
 
-To release a version:
+<details>
+<summary>Release a version</summary>
 
 1. Date its `CHANGELOG.md` entry: `## [X.Y.Z] - YYYY-MM-DD`. The release workflow refuses an undated entry.
 2. Push the tag `vX.Y.Z` from a commit on `main`. The workflow checks, packs and publishes to npm, then publishes the GitHub release.
 3. The workflow waits until npm serves the version as `latest` with a downloadable tarball.
 4. Install it from a clean DSH profile before submitting it to a plugin list.
+
+</details>
 
 ## License
 
