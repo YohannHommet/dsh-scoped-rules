@@ -1,0 +1,4 @@
+- insert:
+    - id: scoped-rules
+      name: dsh-scoped-rules
+      config: {}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Scoped rules",
+    "description": "Loads Markdown rules from .agents/rules folders into every agent, subagents included. Rules of ~/.agents/rules and of the working directory and its parents load at the first step. A rule with paths globs in its frontmatter loads only after the agent reads, writes or edits a matching file. Each rule loads once per session, and again when its file changes. Files reached through shell commands do not trigger a rule, and a file read outside the working directory does not load the rules folders above it unless outsideWorkspace is on."
+  }
+}
