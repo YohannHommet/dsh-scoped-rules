@@ -22,7 +22,6 @@ const expected = [
   manifest.dsh.bundle.patch.replace(/^\.\//, ''),
   ...targets.filter((target) => !target.includes('*')),
   'locale/en.json',
-  'locale/fr.json',
   'locale/zh.json',
   'config.js',
   'rules.js',

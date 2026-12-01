@@ -14,6 +14,6 @@ All notable changes to this project are documented here. The format follows [Kee
 - A rules folder loads only when owned by the user or the administrator and not writable by every user (not checked on Windows). Files under `node_modules`, `vendor` and `.git` bring no rules folder.
 - A `paths:` key that gives no glob is reported, never turned into an always-on rule.
 - An unreadable rule file or folder is skipped and reported once; the other rules still load.
-- English, French and Chinese display text.
+- English and Chinese display text.
 
 [1.0.0]: https://github.com/YohannHommet/dsh-scoped-rules/releases/tag/v1.0.0

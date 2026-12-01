@@ -1,6 +1,0 @@
-{
-  "meta": {
-    "title": "Règles ciblées",
-    "description": "Charge les règles Markdown des dossiers .agents/rules dans chaque agent, sous-agents compris. Les règles de ~/.agents/rules, du répertoire de travail et de ses parents se chargent dès le premier pas. Une règle dont le frontmatter porte des globs paths ne se charge qu'après que l'agent a lu, écrit ou modifié un fichier correspondant. Chaque règle se charge une fois par session, puis de nouveau si son fichier change. Un fichier atteint par une commande shell ne déclenche aucune règle, et un fichier lu hors du répertoire de travail ne charge pas les dossiers de règles situés au-dessus de lui, sauf si outsideWorkspace est activé."
-  }
-}
