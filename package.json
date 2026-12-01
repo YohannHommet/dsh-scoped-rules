@@ -23,7 +23,7 @@
     ".": "./index.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.png"
+    "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
@@ -31,9 +31,8 @@
     "rules.js",
     "cordis.patch.yml",
     "locale/*.json",
-    "icon.png",
-    "docs",
-    "screenshots.json",
+    "icon.svg",
+    "docs/screenshot-headless.png",
     "README.zh.md",
     "CHANGELOG.md"
   ],
