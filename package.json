@@ -1,0 +1,61 @@
+{
+  "name": "dsh-scoped-rules",
+  "version": "1.0.0",
+  "description": "Path-scoped Markdown rules for DeepSeek Harness agents: .agents/rules folders, loaded per directory and per touched file.",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "agents",
+    "rules",
+    "context"
+  ],
+  "homepage": "https://github.com/YohannHommet/dsh-scoped-rules#readme",
+  "bugs": "https://github.com/YohannHommet/dsh-scoped-rules/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/YohannHommet/dsh-scoped-rules.git"
+  },
+  "license": "MIT",
+  "author": "Yohann Hommet",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.png"
+  },
+  "files": [
+    "index.js",
+    "config.js",
+    "rules.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.png",
+    "docs",
+    "screenshots.json",
+    "README.zh.md",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "dsh": "^0.2.2-rc.5",
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": "^0.2.2-rc.5 || >=0.2.3-0 <0.2.4-0",
+    "@deepseek-ai/schemastery": "^3.19.0 || >=3.20.0-0 <3.21.0-0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/schemastery": "~3.19.0"
+  },
+  "packageManager": "pnpm@12.18.0",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
