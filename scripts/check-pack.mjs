@@ -1,11 +1,22 @@
-// Fails when the npm tarball would miss a file DSH loads or ship one it should not.
+// Fails when the tarball would miss a file DSH loads or ship one it should not.
+// Usage: node scripts/check-pack.mjs [tarball]; without one, packs with pnpm, as the release does.
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+function pack() {
+  const dir = mkdtempSync(join(tmpdir(), 'scoped-rules-pack-'))
+  execFileSync('pnpm', ['pack', '--pack-destination', dir], { stdio: 'ignore' })
+  process.on('exit', () => rmSync(dir, { recursive: true, force: true }))
+  return join(dir, readdirSync(dir)[0])
+}
+
+const tarball = process.argv[2] ?? pack()
+const listing = execFileSync('tar', ['-tzf', tarball], { encoding: 'utf8' })
+const packed = new Set(listing.split('\n').filter(Boolean).map((file) => file.replace(/^package\//, '')))
 
 const manifest = JSON.parse(readFileSync('package.json', 'utf8'))
-const [{ files }] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { encoding: 'utf8' }))
-const packed = new Set(files.map((file) => file.path))
-
 const targets = Object.values(manifest.exports).map((target) => target.replace(/^\.\//, ''))
 const expected = [
   manifest.dsh.bundle.patch.replace(/^\.\//, ''),

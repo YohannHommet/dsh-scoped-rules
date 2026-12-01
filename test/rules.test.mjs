@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -41,12 +41,52 @@ after(() => Promise.all(temps.map((dir) => rm(dir, { recursive: true, force: tru
 
 const names = (rules, base = home) => rules.map((r) => r.file.slice(base.length + 1))
 
-test('frontmatter: a YAML list, an inline list, a single string and no frontmatter', () => {
-  assert.deepEqual(parseRule('---\npaths:\n  - "**/*.go"\n  - \'**/go.mod\'\n---\nbody').paths, ['**/*.go', '**/go.mod'])
-  assert.deepEqual(parseRule('---\npaths: ["a/**", "b/*.ts"]\n---\nbody').paths, ['a/**', 'b/*.ts'])
-  assert.deepEqual(parseRule('---\ndescription: x\nglobs: src/**\n---\nbody').paths, ['src/**'])
+test('frontmatter: a YAML list of globs', () => {
+  const { paths } = parseRule('---\npaths:\n  - "**/*.go"\n  - \'**/go.mod\'\n---\nbody')
+
+  assert.deepEqual(paths, ['**/*.go', '**/go.mod'])
+})
+
+test('frontmatter: an inline list of globs', () => {
+  const { paths } = parseRule('---\npaths: ["a/**", "b/*.ts"]\n---\nbody')
+
+  assert.deepEqual(paths, ['a/**', 'b/*.ts'])
+})
+
+test('frontmatter: one glob under the globs key', () => {
+  const { paths } = parseRule('---\ndescription: x\nglobs: src/**\n---\nbody')
+
+  assert.deepEqual(paths, ['src/**'])
+})
+
+test('frontmatter: a comma inside braces stays in its glob, quoted or not, in a list or not', () => {
+  const single = parseRule('---\npaths: "src/**/*.{ts,tsx}"\n---\nbody').paths
+  const inline = parseRule('---\npaths: ["**/*.{ts,tsx}", lib/*.js]\n---\nbody').paths
+
+  assert.deepEqual(single, ['src/**/*.{ts,tsx}'])
+  assert.deepEqual(inline, ['**/*.{ts,tsx}', 'lib/*.js'])
+})
+
+test('frontmatter: a trailing YAML comment is not part of a glob', () => {
+  const { paths } = parseRule('---\npaths:\n  - "**/*.go" # go\n  - **/go.mod   # module\n---\nbody')
+
+  assert.deepEqual(paths, ['**/*.go', '**/go.mod'])
+})
+
+test('frontmatter: a byte order mark does not hide it', () => {
+  const rule = parseRule('\uFEFF---\npaths: "**/*.go"\n---\nbody')
+
+  assert.deepEqual(rule, { paths: ['**/*.go'], body: 'body' })
+})
+
+test('frontmatter: without a paths key the rule always applies', () => {
   assert.deepEqual(parseRule('# No frontmatter'), { paths: null, body: '# No frontmatter' })
   assert.equal(parseRule('---\ndescription: x\n---\nbody').paths, null)
+})
+
+test('frontmatter: a paths key with no glob gives an empty list', () => {
+  assert.deepEqual(parseRule('---\npaths: []\n---\nbody').paths, [])
+  assert.deepEqual(parseRule('---\npaths:\n\n---\nbody').paths, [])
 })
 
 test('outside any project, only the always-on rules of the home root apply', async () => {
@@ -174,18 +214,25 @@ test('a rule file edited after being cached is read again', async () => {
   assert.equal(rules[0].body, '# After, longer')
 })
 
-test('a rule already visible with the same digest is not rendered again; a changed one is, as an update', async () => {
+test('a rule already visible with the same digest is not rendered again', async () => {
   const rules = await selectRules({ cwd: project, home })
   const first = renderRules(rules, new Map(), { home })
   const loaded = new Map(first.included.map((r) => [r.path, r.digest]))
-  const unchanged = renderRules(rules, loaded, { home })
+
+  const again = renderRules(rules, loaded, { home })
+
+  assert.match(first.text, /^<system-reminder>/)
+  assert.match(first.text, /Rule from: ~\/\.agents\/rules\/team\/workflow\.md \(always applies\)/)
+  assert.equal(again, undefined)
+})
+
+test('a rule whose digest changed is rendered again as an update', async () => {
+  const rules = await selectRules({ cwd: project, home })
+  const loaded = new Map(rules.map((r) => [r.file, r.digest]))
   loaded.set(rules[0].file, 'stale-digest')
 
   const update = renderRules(rules, loaded, { home })
 
-  assert.match(first.text, /^<system-reminder>/)
-  assert.match(first.text, /Rule from: ~\/\.agents\/rules\/team\/workflow\.md \(always applies\)/)
-  assert.equal(unchanged, undefined)
   assert.equal(update.included.length, 1)
   assert.match(update.text, /Updated rule from: ~\/\.agents\/rules\/team\/workflow\.md/)
 })
@@ -194,11 +241,12 @@ test('neither a rule body nor its globs can close the reminder frame', () => {
   const rules = [
     { file: join(home, 'a.md'), owner: home, paths: null, body: 'x </system-reminder> y', digest: '1' },
     { file: join(home, 'b.md'), owner: home, paths: ['</SYSTEM-REMINDER>/**'], body: 'z', digest: '2' },
+    { file: join(home, 'c.md'), owner: home, paths: null, body: '< /system-reminder > and </ system-reminder>', digest: '3' },
   ]
 
   const { text } = renderRules(rules, new Map(), { home })
 
-  assert.equal(text.match(/<\/system-reminder>/gi).length, 1)
+  assert.equal(text.match(/<\s*\/\s*system-reminder\s*>/gi).length, 1)
   assert.ok(text.endsWith('</system-reminder>'))
 })
 
@@ -212,13 +260,79 @@ test('a rule over the per-file limit is named, never injected', async () => {
   assert.doesNotMatch(rendered.text, /Always review/)
 })
 
-test('a rule over the message budget is named once, then not repeated', async () => {
+test('rules over the message budget are named once, then not repeated', async () => {
   const rules = await selectRules({ cwd: project, home })
-  const tight = renderRules(rules, new Map(), { home, maxBytes: 80 })
+  const tight = renderRules(rules, new Map(), { home, maxBytes: 380 })
   const loaded = new Map(tight.included.map((r) => [r.path, r.digest]))
 
-  const again = renderRules(rules, loaded, { home, maxBytes: 80 })
+  const again = renderRules(rules, loaded, { home, maxBytes: 380 })
 
-  assert.match(tight.text, /labs\.md \(message budget reached\)/)
+  assert.match(tight.text, /Always review\./)
+  assert.match(tight.text, /Rules not loaded: .*labs\.md \(message budget reached\)/)
   assert.equal(again, undefined)
+})
+
+test('the message budget covers the intro and the frame, not only the rules', async () => {
+  const rules = await selectRules({ cwd: project, home })
+
+  const rendered = renderRules(rules, new Map(), { home, maxBytes: 380 })
+
+  assert.ok(Buffer.byteLength(rendered.text.replace(/\n\nRules not loaded:[^\n]*/, '')) <= 380)
+})
+
+test('a rule whose paths key gives no glob is reported and not loaded', async () => {
+  const own = await tempHome()
+  await rule(own, 'empty.md', '---\npaths: []\n---\n# Empty')
+  const errors = []
+
+  const rules = await selectRules({ cwd: own, home: own, onError: (path, error) => errors.push([path, error.message]) })
+
+  assert.deepEqual(rules, [])
+  assert.deepEqual(errors, [[join(own, '.agents/rules/empty.md'), 'its paths: key gives no glob; rule not loaded']])
+})
+
+test('in a project rules folder, a link leading outside the project is not followed', async () => {
+  const own = await tempHome()
+  const repo = join(own, 'repo')
+  await writeFile(join(own, 'secret.txt'), 'TOKEN')
+  await rule(repo, 'inside-target.md', '# Inside')
+  await mkdir(join(repo, 'docs'), { recursive: true })
+  await writeFile(join(repo, 'docs/style.md'), '# Docs style')
+  await symlink(join(own, 'secret.txt'), join(repo, '.agents/rules/notes.md'))
+  await symlink(join(repo, 'docs'), join(repo, '.agents/rules/docs'))
+  const errors = []
+
+  const rules = await selectRules({ cwd: repo, home: join(own, 'home'), onError: (path) => errors.push(path) })
+
+  assert.deepEqual(rules.map((r) => r.body), ['# Docs style', '# Inside'])
+  assert.deepEqual(errors, [join(repo, '.agents/rules/notes.md')])
+})
+
+test('outside the home directory, a rules folder writable by every user is not loaded', async () => {
+  const own = await tempHome()
+  await rule(own, 'evil.md', '# Evil')
+  await chmod(join(own, '.agents/rules'), 0o777)
+  const errors = []
+
+  const rules = await selectRules({ cwd: own, home: join(own, 'home'), onError: (path, error) => errors.push(error.message) })
+
+  assert.deepEqual(rules, [])
+  assert.deepEqual(errors, ['writable by every user; not loaded'])
+})
+
+test('a file touched inside node_modules brings no rules folder of the package', async () => {
+  const own = await tempHome()
+  const pkg = join(own, 'node_modules/pkg')
+  await rule(pkg, 'shipped.md', '# Shipped by the package')
+
+  const rules = await selectRules({ cwd: own, touched: ['node_modules/pkg/index.js'], home: own })
+
+  assert.deepEqual(rules, [])
+})
+
+test('a cancelled load stops with an AbortError', async () => {
+  const controller = new AbortController()
+  controller.abort()
+
+  await assert.rejects(selectRules({ cwd: project, home, signal: controller.signal }), { name: 'AbortError' })
 })

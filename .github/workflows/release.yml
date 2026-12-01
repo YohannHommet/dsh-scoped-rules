@@ -12,9 +12,13 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Tag is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
           cache: pnpm
@@ -23,14 +27,16 @@ jobs:
       - run: pnpm test
       - name: Tag matches package version
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
-      - run: node scripts/check-pack.mjs
+      - name: Changelog has a dated entry for this version
+        run: grep -Eq "^## \[${GITHUB_REF_NAME#v}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$" CHANGELOG.md
       - name: Pack
-        run: pnpm pack && mv dsh-scoped-rules-*.tgz scoped-rules.tgz
+        run: pnpm pack && mv dsh-scoped-rules-*.tgz dsh-scoped-rules.tgz
+      - run: node scripts/check-pack.mjs dsh-scoped-rules.tgz
       - name: Publish to npm with provenance
-        run: npm publish scoped-rules.tgz --provenance --access public
+        run: npm publish dsh-scoped-rules.tgz --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Create the GitHub release with the same tarball
-        run: gh release create "$GITHUB_REF_NAME" scoped-rules.tgz --title "$GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dsh-scoped-rules.tgz --title "$GITHUB_REF_NAME" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

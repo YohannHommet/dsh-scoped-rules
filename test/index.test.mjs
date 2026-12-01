@@ -15,19 +15,24 @@ before(async () => {
   process.env.HOME = home
   await mkdir(join(home, '.agents/rules'), { recursive: true })
   await writeFile(join(home, '.agents/rules/always.md'), '# Always\n\nReview first.')
+  await writeFile(join(home, '.agents/rules/notes.md'), '---\npaths: "notes/**"\n---\n# Notes\n\nShort lines.')
   await mkdir(join(project, '.agents/rules'), { recursive: true })
   await writeFile(join(project, '.agents/rules/go.md'), '---\npaths: "**/*.go"\n---\n# Go\n\ngofmt.')
 })
 
 after(() => rm(home, { recursive: true, force: true }))
 
-/** A Cordis context with only what the plugin uses, and an agent whose session holds `events`. */
-function harness({ ensure = async () => project, events = [] } = {}) {
+/**
+ * A Cordis context with only what the plugin uses, and an agent whose session log records the
+ * messages of every step that runs, as DSH does.
+ */
+function harness({ ensure = async () => project, directory = () => project } = {}) {
   const handlers = {}
   const warnings = []
+  const events = []
   const ctx = {
     on: (name, handler) => { handlers[name] = handler },
-    workingDirectory: { ensure },
+    workingDirectory: { ensure, get: () => directory() },
     logger: { warn: (...args) => warnings.push(args) },
   }
   apply(ctx, {})
@@ -38,11 +43,21 @@ function harness({ ensure = async () => project, events = [] } = {}) {
     },
   }
   const prompt = { role: 'user', content: [{ type: 'text', text: 'hi' }] }
-  const step = ({ step = 2, decision = { kind: 'enter', messages: [prompt] }, signal = new AbortController().signal } = {}) =>
-    handlers['agent/pre-step']({ agent, messages: decision.messages ?? [], step, signal }, async () => decision)
-  const touch = (file_path, result = {}) =>
-    handlers['tools/result']({ name: 'read', arguments: { file_path }, agent, signal: new AbortController().signal }, result)
-  return { agent, prompt, step, touch, warnings }
+  const step = async ({ step = 2, decision = { kind: 'enter', messages: [prompt] }, claimed, signal = new AbortController().signal, runs = true } = {}) => {
+    const result = await handlers['agent/pre-step'](
+      { agent, messages: claimed ?? decision.messages ?? [], step, signal },
+      async () => decision,
+    )
+    if (runs && result.kind === 'enter') {
+      for (const message of result.messages) events.push({ type: 'user/message', data: message })
+      agent.session.surface.nodes = events.map((_, seq) => seq)
+    }
+    return result
+  }
+  const tool = (name, file_path, result = {}) =>
+    handlers['tools/result']({ name, arguments: { file_path }, agent, signal: new AbortController().signal }, result)
+  const touch = (file_path, result) => tool('read', file_path, result)
+  return { prompt, step, tool, touch, warnings }
 }
 
 const injected = (decision) => decision.messages.filter((m) => m.source?.kind === 'scoped-rules')
@@ -59,60 +74,135 @@ test('the first step gets the always-on rules right after the user prompt', asyn
 })
 
 test('a rule already in the session log is not injected again', async () => {
-  const first = await harness().step()
-  const logged = injected(first)[0]
-  const { step } = harness({ events: [{ type: 'user/message', data: logged }] })
+  const { step } = harness()
+  await step({ step: 1 })
 
   const decision = await step()
 
   assert.deepEqual(injected(decision), [])
 })
 
-test('a file read by the agent brings its scoped rule at the next step, once', async () => {
+test('a file read by the agent brings its scoped rule at the next step', async () => {
   const { step, touch } = harness()
-  await step()
+  await step({ step: 1 })
   touch('src/main.go')
 
   const decision = await step()
-  const later = await step()
 
-  assert.deepEqual(ruleNames(decision), ['.agents/rules/always.md', 'app/.agents/rules/go.md'])
-  assert.deepEqual(ruleNames(later), ['.agents/rules/always.md'])
+  assert.deepEqual(ruleNames(decision), ['app/.agents/rules/go.md'])
+})
+
+test('a file written or edited by the agent counts as touched', async () => {
+  const { step, tool } = harness()
+  await step({ step: 1 })
+  tool('write', 'src/new.go')
+  tool('edit', join(home, 'notes/todo.md'))
+
+  const decision = await step()
+
+  assert.deepEqual(ruleNames(decision), ['.agents/rules/notes.md', 'app/.agents/rules/go.md'])
+})
+
+test('other tools touch nothing', async () => {
+  const { step, tool } = harness()
+  await step({ step: 1 })
+  tool('grep', 'src/main.go')
+
+  const decision = await step()
+
+  assert.deepEqual(injected(decision), [])
 })
 
 test('a failed tool call touches nothing', async () => {
   const { step, touch } = harness()
+  await step({ step: 1 })
   touch('src/main.go', { isError: true })
 
   const decision = await step()
 
-  assert.deepEqual(ruleNames(decision), ['.agents/rules/always.md'])
+  assert.deepEqual(injected(decision), [])
 })
 
-test('a rejected step and an empty first step pass through and keep the touches', async () => {
+test('a path starting with ~/ names the home directory', async () => {
   const { step, touch } = harness()
+  await step({ step: 1 })
+  touch('~/notes/todo.md')
+
+  const decision = await step()
+
+  assert.deepEqual(ruleNames(decision), ['.agents/rules/notes.md'])
+})
+
+test('a relative path is resolved against the working directory of the tool call', async () => {
+  let cwd = project
+  const { step, touch } = harness({ ensure: async () => cwd, directory: () => cwd })
+  await step({ step: 1 })
+  touch('src/main.go')
+  cwd = home
+
+  const decision = await step()
+
+  assert.deepEqual(ruleNames(decision), ['app/.agents/rules/go.md'])
+})
+
+test('a rejected step passes through and keeps the touches', async () => {
+  const { step, touch } = harness()
+  await step({ step: 1 })
   touch('src/main.go')
   const rejected = { kind: 'reject' }
-  const empty = { kind: 'enter', messages: [] }
 
-  const afterReject = await step({ decision: rejected })
-  const afterEmpty = await step({ step: 1, decision: empty })
+  const passed = await step({ decision: rejected })
   const next = await step()
 
-  assert.equal(afterReject, rejected)
-  assert.equal(afterEmpty, empty)
+  assert.equal(passed, rejected)
+  assert.deepEqual(ruleNames(next), ['app/.agents/rules/go.md'])
+})
+
+test('an empty first step passes through and keeps the touches', async () => {
+  const { step, touch } = harness()
+  touch('src/main.go')
+  const empty = { kind: 'enter', messages: [] }
+
+  const passed = await step({ step: 1, decision: empty })
+  const next = await step()
+
+  assert.equal(passed, empty)
   assert.ok(ruleNames(next).includes('app/.agents/rules/go.md'))
 })
 
+test('a continuation emptied by an earlier listener stays empty, so the turn ends', async () => {
+  const { prompt, step, touch } = harness()
+  await step({ step: 1 })
+  touch('src/main.go')
+  const emptied = { kind: 'enter', messages: [] }
+
+  const passed = await step({ decision: emptied, claimed: [prompt] })
+
+  assert.equal(passed, emptied)
+})
+
+test('a step that does not run after the rules were added gets them again at the next step', async () => {
+  const { step, touch } = harness()
+  await step({ step: 1 })
+  touch('src/main.go')
+
+  await step({ runs: false })
+  const next = await step()
+
+  assert.deepEqual(ruleNames(next), ['app/.agents/rules/go.md'])
+})
+
 test('when the working directory fails, the step runs without rules and the touches wait for the next one', async () => {
-  let fail = true
+  let fail = false
   const { step, touch, warnings } = harness({
     ensure: async () => {
       if (fail) throw new Error('worktree gone')
       return project
     },
   })
+  await step({ step: 1 })
   touch('src/main.go')
+  fail = true
 
   const degraded = await step()
   fail = false
@@ -120,15 +210,14 @@ test('when the working directory fails, the step runs without rules and the touc
 
   assert.deepEqual(injected(degraded), [])
   assert.equal(warnings.length, 1)
-  assert.ok(ruleNames(recovered).includes('app/.agents/rules/go.md'))
+  assert.deepEqual(ruleNames(recovered), ['app/.agents/rules/go.md'])
 })
 
-test('a cancelled step throws and keeps the touches', async () => {
+test('a step cancelled while the rules load throws and keeps the touches', async () => {
   const controller = new AbortController()
-  controller.abort()
   const { step, touch } = harness({
-    ensure: async (_agent, signal) => {
-      signal.throwIfAborted()
+    ensure: async () => {
+      controller.abort()
       return project
     },
   })
@@ -140,18 +229,18 @@ test('a cancelled step throws and keeps the touches', async () => {
   assert.ok(ruleNames(decision).includes('app/.agents/rules/go.md'))
 })
 
-test('a broken rule file is reported once across steps, and the other rules still load', async () => {
+test('a broken rule file is reported once across steps, and the other rules still load', async (t) => {
   const broken = join(home, '.agents/rules/broken.md')
   await symlink(join(home, 'nowhere.md'), broken)
+  t.after(() => rm(broken))
   const { step, warnings } = harness()
 
-  const first = await step()
+  const first = await step({ step: 1 })
   await step()
 
   assert.deepEqual(ruleNames(first), ['.agents/rules/always.md'])
   assert.equal(warnings.length, 1)
   assert.match(warnings[0][1], /broken\.md$/)
-  await rm(broken)
 })
 
 test('a file touched while the rules load is kept for the next step', async () => {
@@ -163,10 +252,10 @@ test('a file touched while the rules load is kept for the next step', async () =
     },
   })
   duringLoad = () => touch('src/main.go')
-  await step()
+  await step({ step: 1 })
   duringLoad = () => {}
 
   const decision = await step()
 
-  assert.ok(ruleNames(decision).includes('app/.agents/rules/go.md'))
+  assert.deepEqual(ruleNames(decision), ['app/.agents/rules/go.md'])
 })

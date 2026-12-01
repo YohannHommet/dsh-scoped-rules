@@ -6,6 +6,8 @@
  * is the only record of what is loaded: each injected message names its rules and their
  * digests in its source, so resume, fork and compaction need no plugin state.
  */
+import { homedir } from 'node:os'
+import { resolve, sep } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { Config } from './config.js'
 import { renderRules, selectRules } from './rules.js'
@@ -21,6 +23,12 @@ function touchedPath(exec) {
   if (!FILE_TOUCH_TOOLS.has(exec.name)) return undefined
   const path = exec.arguments?.file_path
   return typeof path === 'string' && path.trim().length > 0 ? path.trim() : undefined
+}
+
+/** `~` and `~/x` name the home directory, as DSH's file tools read them. */
+function expandHome(path) {
+  if (path === '~' || path.startsWith('~/') || (sep === '\\' && path.startsWith('~\\'))) return homedir() + path.slice(1)
+  return path
 }
 
 /** Rule file → digest for every scoped-rules message visible to the model, oldest first. */
@@ -40,9 +48,16 @@ function loadedRules(agent, claimed) {
 
 export function apply(ctx, config) {
   const options = Config(config)
-  // Files touched since the agent's last proceeding step. Losing them on restart only delays
-  // a scoped rule until the next touch; what is loaded is read back from the log.
-  const pendingTouches = new WeakMap()
+  // Per agent: files touched since its last step (`pending`), and the files the last step took
+  // (`taken`). A step can still be cancelled or rejected after this plugin added its rules, so
+  // the next step takes `taken` again; the session log keeps a rule that did enter from
+  // repeating. Losing this state on restart only delays a scoped rule until the next touch.
+  const touches = new WeakMap()
+  const touchesOf = (agent) => {
+    let state = touches.get(agent)
+    if (state === undefined) touches.set(agent, state = { pending: new Set(), taken: new Set() })
+    return state
+  }
   // Parsed rule files, checked against their size and times, shared by every agent.
   const cache = new Map()
   // A broken rule file or folder is reported once, not at every step of every agent.
@@ -54,28 +69,34 @@ export function apply(ctx, config) {
     ctx.logger.warn('scoped-rules: skipped %s: %s', path, error.message)
   }
 
-  const addTouches = (agent, paths) => {
-    const touches = pendingTouches.get(agent) ?? new Set()
-    for (const path of paths) touches.add(path)
-    pendingTouches.set(agent, touches)
-  }
-
   ctx.on('tools/result', (exec, result) => {
     if (result.isError || exec.agent === undefined || exec.signal?.aborted) return
     const path = touchedPath(exec)
-    if (path !== undefined) addTouches(exec.agent, [path])
+    if (path === undefined) return
+    try {
+      // Resolved now: the working directory may change before the next step.
+      const cwd = ctx.workingDirectory.get(exec.agent.session)
+      touchesOf(exec.agent).pending.add(resolve(cwd, expandHome(path)))
+    } catch (error) {
+      ctx.logger.warn('scoped-rules: touch of %s not recorded: %o', path, error)
+    }
   })
 
   ctx.on('agent/pre-step', async ({ agent, messages, step, signal }, next) => {
     const decision = await next()
-    // An empty first entry owns a no-step turn: keep the touches for the step that runs.
-    if (decision.kind === 'reject' || (step === 1 && decision.messages.length === 0)) return decision
+    if (decision.kind === 'reject' || signal.aborted) return decision
+    // An empty first step makes no request, and an emptied continuation ends the turn: adding
+    // a message would make a request the loop meant to skip. The touches wait for a real step.
+    if (decision.messages.length === 0 && (step === 1 || messages.length > 0)) return decision
     // Taken before any await: a file touched while the rules load belongs to the next step.
-    const touches = [...(pendingTouches.get(agent) ?? [])]
-    pendingTouches.delete(agent)
+    const state = touchesOf(agent)
+    const taken = [...new Set([...state.taken, ...state.pending])]
+    state.taken = state.pending
+    state.pending = new Set()
     try {
       const cwd = await ctx.workingDirectory.ensure(agent, signal)
-      const rules = await selectRules({ cwd, touched: touches, config: options, cache, onError })
+      const rules = await selectRules({ cwd, touched: taken, config: options, cache, signal, onError })
+      signal.throwIfAborted()
       const rendered = renderRules(rules, loadedRules(agent, decision.messages), options)
       if (rendered === undefined) return decision
       const message = createUserMessage({
@@ -87,7 +108,7 @@ export function apply(ctx, config) {
       return { ...decision, messages: decision.messages.toSpliced(lastClaimed + 1, 0, message) }
     } catch (error) {
       // The rules of these files are still owed: the next step retries them.
-      addTouches(agent, touches)
+      for (const path of taken) state.pending.add(path)
       if (signal.aborted) throw error
       // A broken rules folder must never block the agent: the step runs without the rules.
       ctx.logger.warn('scoped-rules: rules not loaded for this step: %o', error)
