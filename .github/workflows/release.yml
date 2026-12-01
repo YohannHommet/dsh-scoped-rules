@@ -5,16 +5,17 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
-  publish:
+  # Runs the third-party code (install, tests) with a read-only token and no secret.
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Tag is on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -22,7 +23,6 @@ jobs:
         with:
           node-version: '24'
           cache: pnpm
-          registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
       - name: Tag matches package version
@@ -32,11 +32,63 @@ jobs:
       - name: Pack
         run: pnpm pack && mv dsh-scoped-rules-*.tgz dsh-scoped-rules.tgz
       - run: node scripts/check-pack.mjs dsh-scoped-rules.tgz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: package
+          path: dsh-scoped-rules.tgz
+          if-no-files-found: error
+
+  # Runs no repository code: it only publishes the checked tarball.
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: package
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+      # Each step below can run again: a re-run after a failure resumes where it stopped.
+      - name: Create a draft GitHub release with the tarball
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME exists already."
+          else
+            gh release create "$GITHUB_REF_NAME" dsh-scoped-rules.tgz --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+          fi
       - name: Publish to npm with provenance
-        run: npm publish dsh-scoped-rules.tgz --provenance --access public
+        run: |
+          if curl -fs -o /dev/null "https://registry.npmjs.org/dsh-scoped-rules/${GITHUB_REF_NAME#v}"; then
+            echo "dsh-scoped-rules@${GITHUB_REF_NAME#v} is on npm already."
+          else
+            npm publish dsh-scoped-rules.tgz --provenance --access public
+          fi
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      - name: Create the GitHub release with the same tarball
-        run: gh release create "$GITHUB_REF_NAME" dsh-scoped-rules.tgz --title "$GITHUB_REF_NAME" --generate-notes
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Publish the GitHub release
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false
+      # A first publish can print success and still leave a placeholder or a tarball that is not served yet.
+      - name: npm serves the version as latest and its tarball downloads
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          field() { node -p "JSON.parse(require('fs').readFileSync(0, 'utf8'))$1" 2> /dev/null || true; }
+          for attempt in $(seq 1 20); do
+            latest=$(curl -fsS https://registry.npmjs.org/-/package/dsh-scoped-rules/dist-tags | field .latest)
+            tarball=$(curl -fsS "https://registry.npmjs.org/dsh-scoped-rules/$version" | field .dist.tarball)
+            if [ "$latest" = "$version" ] && curl -fsIL -o /dev/null "$tarball"; then
+              echo "npm serves dsh-scoped-rules@$version as latest: $tarball"
+              exit 0
+            fi
+            echo "Attempt $attempt: latest is '$latest', tarball is '$tarball'. Next try in 30 s."
+            sleep 30
+          done
+          echo "::error::npm still does not serve dsh-scoped-rules@$version as latest with a downloadable tarball. If npm publish failed, re-run the failed jobs. If it succeeded, npm refuses the same version again: wait for the registry, or release a new patch version."
+          exit 1
