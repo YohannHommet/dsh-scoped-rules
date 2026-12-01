@@ -79,6 +79,23 @@ test('frontmatter: a byte order mark does not hide it', () => {
   assert.deepEqual(rule, { paths: ['**/*.go'], body: 'body' })
 })
 
+test('frontmatter: blank and comment lines inside a YAML list are skipped', () => {
+  const { paths } = parseRule('---\npaths:\n  # Go\n  - "**/*.go"\n\n  - "**/go.mod"\n---\nbody')
+
+  assert.deepEqual(paths, ['**/*.go', '**/go.mod'])
+})
+
+test('frontmatter: an apostrophe inside a glob opens no quote', () => {
+  const { paths } = parseRule("---\npaths: docs/it's/** # note\n---\nbody")
+
+  assert.deepEqual(paths, ["docs/it's/**"])
+})
+
+test('frontmatter: a YAML null gives no glob', () => {
+  assert.deepEqual(parseRule('---\npaths: null\n---\nbody').paths, [])
+  assert.deepEqual(parseRule('---\npaths: ~\n---\nbody').paths, [])
+})
+
 test('frontmatter: without a paths key the rule always applies', () => {
   assert.deepEqual(parseRule('# No frontmatter'), { paths: null, body: '# No frontmatter' })
   assert.equal(parseRule('---\ndescription: x\n---\nbody').paths, null)
@@ -306,6 +323,40 @@ test('in a project rules folder, a link leading outside the project is not follo
 
   assert.deepEqual(rules.map((r) => r.body), ['# Docs style', '# Inside'])
   assert.deepEqual(errors, [join(repo, '.agents/rules/notes.md')])
+})
+
+test('a project rules folder that is itself a link leading outside the project is not followed', async () => {
+  const own = await tempHome()
+  const repo = join(own, 'repo')
+  await mkdir(join(own, 'shared'), { recursive: true })
+  await writeFile(join(own, 'shared/elsewhere.md'), '# Elsewhere')
+  await mkdir(join(repo, '.agents'), { recursive: true })
+  await symlink(join(own, 'shared'), join(repo, '.agents/rules'))
+  const errors = []
+
+  const rules = await selectRules({ cwd: repo, home: join(own, 'home'), onError: (path, error) => errors.push(error.message) })
+
+  assert.deepEqual(rules, [])
+  assert.deepEqual(errors, [`leads outside ${repo}; not followed`])
+})
+
+test('a rules folder walk stops after 256 folders and says so', async () => {
+  const own = await tempHome()
+  await Promise.all(Array.from({ length: 300 }, (_, i) => rule(own, `d${String(i).padStart(3, '0')}/r.md`, '# R')))
+  const errors = []
+
+  const rules = await selectRules({ cwd: own, home: own, onError: (path, error) => errors.push(error.message) })
+
+  assert.equal(rules.length, 255)
+  assert.deepEqual(errors, ['more than 256 folders; the rest is not loaded'])
+})
+
+test('the not-loaded notice names ten rules and counts the others', () => {
+  const rules = Array.from({ length: 15 }, (_, i) => ({ file: join(home, `r${i}.md`), owner: home, paths: null, body: 'x'.repeat(100), digest: String(i) }))
+
+  const { text } = renderRules(rules, new Map(), { home, maxBytes: 300 })
+
+  assert.match(text, /r9\.md \(message budget reached\); 5 more\./)
 })
 
 test('outside the home directory, a rules folder writable by every user is not loaded', async () => {

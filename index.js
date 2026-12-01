@@ -48,14 +48,14 @@ function loadedRules(agent, claimed) {
 
 export function apply(ctx, config) {
   const options = Config(config)
-  // Per agent: files touched since its last step (`pending`), and the files the last step took
-  // (`taken`). A step can still be cancelled or rejected after this plugin added its rules, so
-  // the next step takes `taken` again; the session log keeps a rule that did enter from
-  // repeating. Losing this state on restart only delays a scoped rule until the next touch.
+  // Per agent: files touched since its last step (`pending`), and the files whose rules were
+  // added to a step that may not have run (`owed`). A step can still be cancelled or rejected
+  // after this plugin added its rules, so those files are taken again until the rules show in
+  // the session log. Losing this state on restart only delays a scoped rule until the next touch.
   const touches = new WeakMap()
   const touchesOf = (agent) => {
     let state = touches.get(agent)
-    if (state === undefined) touches.set(agent, state = { pending: new Set(), taken: new Set() })
+    if (state === undefined) touches.set(agent, state = { pending: new Set(), owed: undefined })
     return state
   }
   // Parsed rule files, checked against their size and times, shared by every agent.
@@ -90,15 +90,19 @@ export function apply(ctx, config) {
     if (decision.messages.length === 0 && (step === 1 || messages.length > 0)) return decision
     // Taken before any await: a file touched while the rules load belongs to the next step.
     const state = touchesOf(agent)
-    const taken = [...new Set([...state.taken, ...state.pending])]
-    state.taken = state.pending
+    const loaded = loadedRules(agent, decision.messages)
+    const { owed } = state
+    const delivered = owed === undefined || owed.rules.every((rule) => loaded.get(rule.path) === rule.digest)
+    const taken = [...new Set([...(delivered ? [] : owed.files), ...state.pending])]
+    state.owed = undefined
     state.pending = new Set()
     try {
       const cwd = await ctx.workingDirectory.ensure(agent, signal)
       const rules = await selectRules({ cwd, touched: taken, config: options, cache, signal, onError })
       signal.throwIfAborted()
-      const rendered = renderRules(rules, loadedRules(agent, decision.messages), options)
+      const rendered = renderRules(rules, loaded, options)
       if (rendered === undefined) return decision
+      state.owed = { files: taken, rules: rendered.included }
       const message = createUserMessage({
         content: [{ type: 'text', text: rendered.text }],
         source: { kind: SOURCE_KIND, form: 'instructions', rules: rendered.included },

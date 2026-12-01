@@ -10,7 +10,7 @@ export const Config = z.object({
   rulesDir: z.string().pattern(INSIDE_OWNER).default(DEFAULTS.rulesDir)
     .description('Folder holding the rules, relative to each directory that owns one.'),
   maxBytes: z.natural().min(1).default(DEFAULTS.maxBytes)
-    .description('UTF-8 byte budget of one injected message; rules beyond it are named in a short notice, not inlined.'),
+    .description('UTF-8 byte budget for the intro and the rules of one injected message; rules beyond it are named in a short notice, not inlined.'),
   maxFileBytes: z.natural().min(1).default(DEFAULTS.maxFileBytes)
     .description('Largest rule file loaded, in bytes; a larger file is named, not inlined.'),
   exclude: z.array(z.string()).default([...DEFAULTS.exclude])

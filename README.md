@@ -80,7 +80,7 @@ Set these in the plugin's settings, or in the profile's `cordis.patch.yml` row `
 | Option | Default | Meaning |
 |---|---|---|
 | `rulesDir` | `.agents/rules` | Rules folder name, relative to each directory that owns one. `.claude/rules` reuses Claude Code rules. |
-| `maxBytes` | `32768` | Byte budget of one injected message, intro included. Rules beyond it are named in a short notice, not inlined. |
+| `maxBytes` | `32768` | Byte budget for the intro and the rules of one injected message. Rules beyond it are named in a short notice (up to 10 names), not inlined. |
 | `maxFileBytes` | `16384` | Largest rule file loaded. A larger file is named, not inlined. |
 | `exclude` | `[]` | Globs, relative to a rules folder, of files never loaded, e.g. `["drafts/**"]`. |
 | `outsideWorkspace` | `false` | Also load the rules folders above a touched file outside the working directory. |
@@ -96,7 +96,7 @@ With the default `outsideWorkspace: false`, only the folders above the working d
 Limits that hold whatever a repository contains:
 
 - Outside your home rules folder, a symbolic link is followed only when it stays inside the directory owning the rules folder. A cloned repository cannot point a rule at `~/.ssh` or `~/.aws`.
-- A rules folder outside your home directory loads only when you or the system administrator own it and it is not writable by every user. Anyone can create `/tmp/.agents/rules`; it does not load.
+- A rules folder loads only when you or the system administrator own it and it is not writable by every user. Anyone can create `/tmp/.agents/rules`; it does not load. Windows reports neither, so this check does not run there.
 - A touched file under `node_modules`, `vendor` or `.git` does not load the rules folders of the package it belongs to.
 - A rules folder walk stops after 256 folders, so a link to a large tree cannot stall the agent.
 - Rule text does not close the reminder frame it is injected in: a closing `system-reminder` tag inside a rule, a glob or a path is escaped, spacing variants included. This guards the frame only; the rule text itself still instructs the agent.
@@ -108,7 +108,7 @@ Limits that hold whatever a repository contains:
 
 ## Errors
 
-A rules folder or a rule file that cannot be read is skipped and reported once in the DSH log (`scoped-rules: skipped <path>: <reason>`); the other rules still load. If the working directory cannot be resolved, the step runs without new rules, and the touched files are retried at the next step. If a step is cancelled after the rules were added, the next step adds them again. The plugin never blocks an agent.
+A rules folder or a rule file that cannot be read is skipped and reported once in the DSH log (`scoped-rules: skipped <path>: <reason>`); the other rules still load. If the working directory cannot be resolved, the step runs without new rules, and the touched files are retried at the next step. If a step is cancelled after the rules were added, the next step that runs adds them again. The plugin never blocks an agent.
 
 ## Development
 

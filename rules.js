@@ -28,6 +28,10 @@ export const DEFAULTS = Object.freeze({
 const DEPENDENCY_DIRS = new Set(['node_modules', 'vendor', '.git'])
 // Walk limit of one rules root, so a link to a large tree cannot stall every step.
 const MAX_DIRS = 256
+// Parsed rule files kept between steps, least recently used dropped first.
+const MAX_CACHED = 1024
+// Rules named in the "not loaded" notice; the others are counted.
+const MAX_NOTICE_NAMES = 10
 
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/
 const CLOSING_TAG = /<\s*\/\s*system-reminder\s*>/gi
@@ -69,13 +73,14 @@ function ownersFor(cwd, files, { home, outsideWorkspace }) {
 }
 
 /**
- * Why a rules root outside the home directory is not trusted, or `undefined`. Anyone can create
- * `/tmp/.agents/rules`; only a root owned by the user or by the system administrator, and not
- * writable by every user, is loaded.
+ * Why a rules root is not trusted, or `undefined`. Anyone can create `/tmp/.agents/rules`; only
+ * a root owned by the user or by the system administrator, and not writable by every user, is
+ * loaded. Windows reports neither owner nor such permission bits, so nothing is checked there.
  */
 function untrustedReason(info) {
-  const uid = process.getuid?.()
-  if (uid !== undefined && info.uid !== uid && info.uid !== 0) return 'owned by another user'
+  if (process.platform === 'win32') return undefined
+  const uid = process.getuid()
+  if (info.uid !== uid && info.uid !== 0) return 'owned by another user'
   if ((info.mode & 0o002) !== 0) return 'writable by every user'
   return undefined
 }
@@ -86,14 +91,19 @@ function untrustedReason(info) {
  */
 async function rulesRootsFor(owners, { home, rulesDir, onError }) {
   const roots = []
+  const seen = new Set() // a folder reached twice, e.g. through a linked home, loads once
   for (const owner of owners) {
     const root = join(owner, rulesDir)
     try {
       const info = await stat(root)
       if (!info.isDirectory()) continue
-      const reason = isWithin(home, owner) ? undefined : untrustedReason(info)
+      const real = await realpath(root)
+      if (seen.has(real)) continue
+      seen.add(real)
+      const reason = untrustedReason(info)
       if (reason !== undefined) onError(root, new Error(`${reason}; not loaded`))
-      else roots.push({ root, owner, home: owner === home })
+      // The home root may link anywhere, unless home is the filesystem root.
+      else roots.push({ root, owner, home: owner === home && dirname(home) !== home })
     } catch (error) {
       if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') onError(root, error)
     }
@@ -105,18 +115,24 @@ function unquote(value) {
   return value.trim().replace(/^(['"])(.*)\1$/, '$2')
 }
 
-/** `value` without a YAML comment: a `#` at the start or after a space, outside quotes. */
+/**
+ * `value` without a YAML comment: a `#` at the start or after a space, outside quotes. A quote
+ * opens only at the start of a value (after `[`, `,` or a space), as in YAML.
+ */
 function stripComment(value) {
   let quote = null
   for (let i = 0; i < value.length; i++) {
     const char = value[i]
     if (quote !== null) {
       if (char === quote) quote = null
-    } else if (char === '"' || char === "'") quote = char
+    } else if ((char === '"' || char === "'") && (i === 0 || /[\s[,]/.test(value[i - 1]))) quote = char
     else if (char === '#' && (i === 0 || /\s/.test(value[i - 1]))) return value.slice(0, i)
   }
   return value
 }
+
+// A YAML null: the key is there but names no glob.
+const YAML_NULL = /^(null|Null|NULL|~)$/
 
 /** Globs of a comma-separated list; a comma inside quotes, `{}` or `[]` belongs to its glob. */
 function splitGlobs(value) {
@@ -154,12 +170,14 @@ export function parseRule(source) {
   const start = lines.findIndex((line) => /^(paths|globs)\s*:/.test(line))
   if (start === -1) return { paths: null, body }
   const inline = stripComment(lines[start].replace(/^(paths|globs)\s*:/, '')).trim()
+  if (YAML_NULL.test(inline)) return { paths: [], body }
   if (inline.length > 0) {
     const list = /^\[(.*)\]$/.exec(inline)
     return { paths: splitGlobs(list === null ? inline : list[1]), body }
   }
   const paths = []
   for (const line of lines.slice(start + 1)) {
+    if (stripComment(line).trim() === '') continue // blank or comment line inside the list
     const item = /^\s*-\s+(.*)$/.exec(line)
     if (item === null) break
     const glob = unquote(stripComment(item[1]))
@@ -178,6 +196,7 @@ export function parseRule(source) {
 async function ruleFiles({ root, owner, home }, { signal, onError }) {
   const files = []
   const walked = new Set()
+  let full = false
   const fence = home ? null : await realpath(owner)
   const outside = (real) => fence !== null && !isWithin(fence, real)
   async function walk(dir) {
@@ -191,7 +210,8 @@ async function ruleFiles({ root, owner, home }, { signal, onError }) {
         return
       }
       if (walked.size === MAX_DIRS) {
-        onError(root, new Error(`more than ${MAX_DIRS} folders; the rest is not loaded`))
+        if (!full) onError(root, new Error(`more than ${MAX_DIRS} folders; the rest is not loaded`))
+        full = true
         return
       }
       walked.add(real)
@@ -234,7 +254,6 @@ async function ruleFiles({ root, owner, home }, { signal, onError }) {
 async function loadRules(rulesRoot, { maxFileBytes, exclude, cache, signal, onError }) {
   const { root, owner } = rulesRoot
   const files = await ruleFiles(rulesRoot, { signal, onError })
-  for (const file of cache.keys()) if (isWithin(root, file) && !files.includes(file)) cache.delete(file)
   const rules = []
   for (const file of files) {
     const inRoot = relative(root, file).split(sep).join('/')
@@ -242,7 +261,9 @@ async function loadRules(rulesRoot, { maxFileBytes, exclude, cache, signal, onEr
     try {
       const { size, mtimeMs, ctimeMs } = await stat(file)
       const version = `${size}:${mtimeMs}:${ctimeMs}`
-      let parsed = cache.get(file)?.version === version ? cache.get(file).parsed : undefined
+      const cached = cache.get(file)
+      cache.delete(file) // set again below, as the most recently used
+      let parsed = cached?.version === version ? cached.parsed : undefined
       if (parsed === undefined && size > maxFileBytes) {
         parsed = { paths: null, body: '', digest: `too-large:${size}`, tooLarge: true }
       } else if (parsed === undefined) {
@@ -251,6 +272,7 @@ async function loadRules(rulesRoot, { maxFileBytes, exclude, cache, signal, onEr
         parsed = { ...parseRule(text), digest, tooLarge: false }
       }
       cache.set(file, { version, parsed })
+      if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value)
       if (parsed.paths?.length === 0) onError(file, new Error('its paths: key gives no glob; rule not loaded'))
       else if (parsed.tooLarge || parsed.body.length > 0) rules.push({ file, owner, ...parsed })
     } catch (error) {
@@ -299,7 +321,7 @@ const frame = (inner) => `<system-reminder>\n\n${inner}\n\n</system-reminder>`
 /**
  * Render the rules not yet visible in the session as one model-facing reminder. The intro, the
  * frame and the rule sections fit in `maxBytes`; rules that do not fit are named in a short
- * notice instead, which comes on top.
+ * notice instead (at most {@link MAX_NOTICE_NAMES} names), which comes on top.
  * @param rules - output of {@link selectRules}.
  * @param loaded - Map of rule file → digest already visible in the session.
  * @returns `undefined` when nothing is new; else the text and the rules it carries.
@@ -330,7 +352,9 @@ export function renderRules(rules, loaded, { maxBytes = DEFAULTS.maxBytes, home 
     sections.push(section)
   }
   if (included.length === 0) return undefined
-  const notice = skipped.length > 0 ? [`Rules not loaded: ${skipped.join('; ')}. Read the file when its subject comes up.`] : []
+  const named = skipped.slice(0, MAX_NOTICE_NAMES)
+  if (skipped.length > named.length) named.push(`${skipped.length - named.length} more`)
+  const notice = skipped.length > 0 ? [`Rules not loaded: ${named.join('; ')}. Read the file when its subject comes up.`] : []
   // Escaped as a whole: a body, a glob or a folder name could otherwise close the frame.
   const inner = [INTRO, ...sections, ...notice].join('\n\n').replace(CLOSING_TAG, '<\\/system-reminder>')
   return { text: frame(inner), included }

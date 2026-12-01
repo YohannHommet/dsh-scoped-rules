@@ -192,6 +192,29 @@ test('a step that does not run after the rules were added gets them again at the
   assert.deepEqual(ruleNames(next), ['app/.agents/rules/go.md'])
 })
 
+test('rules dropped at two steps in a row still come at the next step that runs', async () => {
+  const { step, touch } = harness()
+  await step({ step: 1 })
+  touch('src/main.go')
+
+  await step({ runs: false })
+  await step({ runs: false })
+  const next = await step()
+
+  assert.deepEqual(ruleNames(next), ['app/.agents/rules/go.md'])
+})
+
+test('once its rules are in the log, a touched file is not carried further', async () => {
+  const { step, touch } = harness()
+  await step({ step: 1 })
+  touch('src/main.go')
+  await step()
+
+  const next = await step()
+
+  assert.deepEqual(injected(next), [])
+})
+
 test('when the working directory fails, the step runs without rules and the touches wait for the next one', async () => {
   let fail = false
   const { step, touch, warnings } = harness({
