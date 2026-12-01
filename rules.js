@@ -1,7 +1,4 @@
-/**
- * Rule discovery, matching and rendering for the scoped-rules plugin.
- * Pure of DSH: only node built-ins, so it is tested without a running Harness.
- */
+/** Rule discovery, matching and rendering. Node built-ins only, so it is tested without DSH. */
 import { createHash } from 'node:crypto'
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -9,31 +6,27 @@ import { dirname, isAbsolute, join, matchesGlob, relative, resolve, sep } from '
 
 export const DEFAULTS = Object.freeze({
   rulesDir: '.agents/rules',
-  maxBytes: 32768, // one injected message
-  maxFileBytes: 16384, // one rule file
-  exclude: Object.freeze([]), // globs relative to a rules root, e.g. "common/**"
-  // Load the rules roots above a touched file that lies outside the working directory.
-  // Off by default: reading one file of a cloned repository must not inject its rules.
+  maxBytes: 32768,
+  maxFileBytes: 16384,
+  exclude: Object.freeze([]),
+  // Off: reading one file of a cloned repository must not inject its rules.
   outsideWorkspace: false,
 })
 
-// A touched file under one of these never brings the rules of the folders it lies in:
-// a dependency or a git object store is code the user did not write.
+// Code the user did not write: a touched file below one of these brings no rules.
 const DEPENDENCY_DIRS = new Set(['node_modules', 'vendor', '.git', 'site-packages', 'dist-packages', 'bower_components', '.venv', 'venv'])
-// Walk limit of one rules root, so a link to a large tree cannot stall every step.
+// Per rules root, so a link to a large tree cannot stall every step.
 const MAX_DIRS = 256
-// Rule files read in one step, across every root, so a repository full of rules cannot either.
+// Per step, across every root, so a repository full of rules cannot stall a step either.
 const MAX_FILES = 512
-// Parsed rule files kept between steps, least recently used dropped first. At least twice
-// MAX_FILES, so the files of one step never push each other out.
+// LRU size, shared by every agent; at least MAX_FILES, so the files of one step never evict each other.
 const MAX_CACHED = 1024
-// Rules named in the "not loaded" notice; the others are counted.
 const MAX_NOTICE_NAMES = 10
 
 const FRONTMATTER = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/
 const OPENING = /^---[ \t]*(?:\r?\n|$)/
 const CLOSING_TAG = /<\s*\/\s*system-reminder\s*>/gi
-// Digests recorded for a rule named in the notice instead of inlined.
+// Digest of a rule named in the notice instead of inlined.
 const SKIPPED = /^(?:skipped|too-large):/
 
 /** Directories from the filesystem root down to `dir`, broadest first. */
@@ -51,8 +44,9 @@ function isWithin(dir, path) {
   return fromDir === '' || (fromDir !== '..' && !fromDir.startsWith(`..${sep}`) && !isAbsolute(fromDir))
 }
 
-/** `to` relative to `from`, with `/` between its segments. */
 const posixRelative = (from, to) => relative(from, to).split(sep).join('/')
+const isMissing = (error) => error.code === 'ENOENT' || error.code === 'ENOTDIR'
+const byString = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
 function inDependency(cwd, dir) {
   const below = isWithin(cwd, dir) ? relative(cwd, dir) : dir
@@ -60,9 +54,8 @@ function inDependency(cwd, dir) {
 }
 
 /**
- * The linked worktree holding `dir` and its main checkout, or `undefined`. The root of a linked
- * worktree has a `.git` file reading `gitdir: <main>/.git/worktrees/<name>`; a submodule's
- * points elsewhere, and a repository's own `.git` is a folder.
+ * The linked worktree holding `dir`, found by its `.git` file `gitdir: <main>/.git/worktrees/<name>`.
+ * A submodule's `.git` file points elsewhere; a repository's own `.git` is a folder.
  * @returns {Promise<{main: string, worktree: string} | undefined>}
  */
 async function linkedWorktree(dir) {
@@ -71,8 +64,8 @@ async function linkedWorktree(dir) {
     try {
       text = await readFile(join(current, '.git'), 'utf8')
     } catch (error) {
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') continue
-      return undefined // a `.git` folder (EISDIR), or one that cannot be read
+      if (isMissing(error)) continue
+      return undefined // a repository's own `.git` folder (EISDIR), or an unreadable one
     }
     const gitdir = /^gitdir:[ \t]*(.+?)[ \t]*$/m.exec(text)?.[1]
     if (gitdir === undefined) return undefined
@@ -84,11 +77,9 @@ async function linkedWorktree(dir) {
 }
 
 /**
- * Directories whose rules root governs the work, broadest first: the home directory, every
- * ancestor of `cwd`, and the directories between `cwd` and each touched file. A touched file
- * outside `cwd` adds its own ancestors only with `outsideWorkspace`; a folder of dependencies
- * never adds any. In a linked worktree, its main checkout and the folders down to the worktree
- * are another copy of the same project, so they own no rules.
+ * Directories whose rules root governs the work: home, the ancestors of `cwd`, and the folders
+ * between `cwd` and each touched file. In a linked worktree, the main checkout and the folders
+ * down to the worktree are another copy of the project, so they own no rules.
  */
 async function ownersFor(cwd, files, { home, outsideWorkspace }) {
   const owners = new Set([home, ...ancestorsOf(cwd)])
@@ -103,10 +94,8 @@ async function ownersFor(cwd, files, { home, outsideWorkspace }) {
 }
 
 /**
- * Why a rules folder, a part of its path or a rule file is not trusted, or `undefined`. Anyone
- * can create `/tmp/.agents/rules`; only what the user or the system administrator owns, and
- * what not every user can write, is loaded. A link is checked for its owner only, as its mode
- * is always 777. Windows has no uid, so nothing is checked there.
+ * Why a rules folder or file is not trusted, or `undefined`: anyone can create `/tmp/.agents/rules`.
+ * A link is checked for its owner only, its mode being always 777. Windows has no uid: no check.
  * @param {import('node:fs').Stats} info - from `stat`, or `lstat` for a link.
  */
 export function untrustedReason(info, uid = process.getuid?.()) {
@@ -116,10 +105,7 @@ export function untrustedReason(info, uid = process.getuid?.()) {
   return undefined
 }
 
-/**
- * The first part of `<owner>/<rulesDir>` below `owner` that is not trusted, as it stands before
- * any link is resolved, or `undefined`. Throws when a part is missing.
- */
+/** The first untrusted part of `<rulesDir>` below `owner`, links unresolved. Throws when a part is missing. */
 async function untrustedPart(owner, rulesDir) {
   let path = owner
   let found
@@ -132,9 +118,8 @@ async function untrustedPart(owner, rulesDir) {
 }
 
 /**
- * Rules roots that exist among `owners`, broadest first, the home root before all others.
- * `real` is the root with every link resolved, checked once: the walk reads only through it,
- * so a link swapped after the check changes nothing.
+ * Existing rules roots, home first, then broadest first. The walk reads only through `real`,
+ * checked once, so a link swapped after the check changes nothing.
  * @returns {Promise<{root: string, real: string, owner: string, unfenced: boolean}[]>}
  */
 async function rulesRootsFor(owners, { home, rulesDir, onError }) {
@@ -152,23 +137,20 @@ async function rulesRootsFor(owners, { home, rulesDir, onError }) {
       if (!info.isDirectory()) continue
       const reason = untrustedReason(info)
       if (reason !== undefined) onError(root, new Error(`${reason}; not loaded`))
-      // The home root may link anywhere, unless home is a filesystem root (`C:\` on Windows).
+      // The home root may link anywhere, unless home is a filesystem root.
       else roots.push({ root, real, owner, unfenced: owner === home && dirname(home) !== home })
     } catch (error) {
-      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') onError(root, error)
+      if (!isMissing(error)) onError(root, error)
     }
   }
-  return roots.sort((a, b) => (a.unfenced ? -1 : b.unfenced ? 1 : a.owner.length - b.owner.length))
+  return roots.sort((a, b) => b.unfenced - a.unfenced || a.owner.length - b.owner.length)
 }
 
 function unquote(value) {
   return value.trim().replace(/^(['"])(.*)\1$/, '$2')
 }
 
-/**
- * `value` without a YAML comment: a `#` at the start or after a space, outside quotes. A quote
- * opens only at the start of a value (after `[`, `,` or a space), as in YAML.
- */
+/** `value` without its YAML comment. As in YAML, a quote opens only at the start of a value. */
 function stripComment(value) {
   let quote = null
   for (let i = 0; i < value.length; i++) {
@@ -181,10 +163,8 @@ function stripComment(value) {
   return value
 }
 
-// A YAML null: the key is there but names no glob.
 const YAML_NULL = /^(null|Null|NULL|~)$/
-// A YAML block scalar (`|`, `>-`, `|2`...) or an inline list continued on the next lines:
-// forms this parser does not read, so the rule is reported instead of matching a junk glob.
+// Block scalars and multi-line inline lists: reported, rather than read as a junk glob.
 const UNREAD_VALUE = /^(?:[|>][-+0-9]*|\[(?!.*\]$).*)$/
 
 /** Globs of a comma-separated list; a comma inside quotes, `{}` or `[]` belongs to its glob. */
@@ -217,9 +197,8 @@ function valueOf(lines, key) {
 }
 
 /**
- * Read `paths:` (or `globs:`) from frontmatter: a YAML list, an inline list or one string.
- * `paths` is `null` without the key or with `alwaysApply: true`, and empty when the key gives
- * no glob. A frontmatter that is opened and never closed gives a `problem` instead.
+ * Read `paths:` (or `globs:`): a YAML list, an inline list or one string. `paths` is `null` for an
+ * always-on rule and empty when the key gives no glob; an unclosed frontmatter sets `problem`.
  */
 export function parseRule(source) {
   const text = source.replace(/^\uFEFF/, '')
@@ -240,7 +219,7 @@ export function parseRule(source) {
   }
   const paths = []
   for (const line of lines.slice(start + 1)) {
-    if (stripComment(line).trim() === '') continue // blank or comment line inside the list
+    if (stripComment(line).trim() === '') continue
     const item = /^\s*-\s+(.*)$/.exec(line)
     if (item === null) break
     const glob = unquote(stripComment(item[1]))
@@ -250,17 +229,10 @@ export function parseRule(source) {
 }
 
 /**
- * Markdown files under a rules root, sorted by path, each with its real path. Symbolic links
- * to files and directories are followed, each real directory is walked once, and names
- * starting with `.` or `_` are skipped (`_drafts/`, `.git/` and the like are never rules).
- * Outside the home root, a link is followed only when it stays inside the directory owning the
- * root, so a cloned repository cannot point a rule at `~/.ssh`. A subfolder that fails
- * {@link untrustedReason} is skipped. The walk stops after {@link MAX_DIRS} directories and
- * honours `signal`.
- *
- * `step.files` (real path → file) is shared by the roots of one step: it holds at most
- * {@link MAX_FILES} files, and a real file reached again from a later, more specific root moves
- * there, so its globs match from the folder that holds it.
+ * Markdown files under a rules root, sorted by path, links followed, `.` and `_` names skipped.
+ * Outside the home root a link must stay inside the owner, so a cloned repository cannot point
+ * a rule at `~/.ssh`. `step.files` (real path → file) spans the step's roots: a file reached again
+ * from a more specific root moves there, so its globs match from the folder that holds it.
  */
 async function ruleFiles({ root, real, owner, unfenced }, step, { signal, onError }) {
   const files = []
@@ -297,7 +269,7 @@ async function ruleFiles({ root, real, owner, unfenced }, step, { signal, onErro
       return
     }
     // Sorted, so the limits and the copy kept of a file reached twice do not depend on the disk.
-    for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    for (const entry of entries.sort((a, b) => byString(a.name, b.name))) {
       if (/^[._]/.test(entry.name)) continue
       const path = join(logical, entry.name)
       let target = join(dir, entry.name)
@@ -323,15 +295,12 @@ async function ruleFiles({ root, real, owner, unfenced }, step, { signal, onErro
   }
   if (outside(real)) onError(root, new Error(`leads outside ${owner}; not followed`))
   else await walk(real, root)
-  return files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  return files.sort((a, b) => byString(a.path, b.path))
 }
 
 /**
- * The rules of `files`, all under one root, in order. A file over `maxFileBytes` keeps
- * `tooLarge` and no body. A file that cannot be read, fails {@link untrustedReason}, or whose
- * frontmatter gives no rule, is reported to `onError` and skipped; the others still load.
- * `cache` (a Map) keeps parsed rules between calls, keyed by path and checked against size and
- * modification times, so an unchanged file is not read again.
+ * The rules of `files`, all under one root. A file over `maxFileBytes` gets `tooLarge` and no body;
+ * a file that fails is reported and skipped. `cache` holds parsed files, checked by size and times.
  */
 async function loadRules({ root, owner }, files, { maxFileBytes, exclude, cache, onError }) {
   const rules = []
@@ -346,7 +315,7 @@ async function loadRules({ root, owner }, files, { maxFileBytes, exclude, cache,
       }
       const version = `${info.size}:${info.mtimeMs}:${info.ctimeMs}`
       const cached = cache.get(file)
-      cache.delete(file) // set again below, as the most recently used
+      cache.delete(file) // re-set below as the most recently used
       let parsed = cached?.version === version ? cached.parsed : undefined
       if (parsed === undefined && info.size > maxFileBytes) {
         parsed = { paths: null, body: '', digest: `too-large:${info.size}`, tooLarge: true }
@@ -376,8 +345,7 @@ export function ruleMatches(rule, file) {
 }
 
 /**
- * Rules that apply now: always-on rules of every governing root, plus scoped rules matched by
- * a touched file. Broadest root first.
+ * Always-on rules of every governing root, plus scoped rules a touched file matches; broadest first.
  * @param {{cwd: string, touched?: string[], home?: string, config?: object, cache?: Map,
  *   signal?: AbortSignal, onError?: (path: string, error: Error) => void}} input
  *   `touched` holds absolute paths, or paths relative to `cwd`.
@@ -401,29 +369,20 @@ export async function selectRules({ cwd, touched = [], home = homedir(), config 
 }
 
 /**
- * Loaded rules that no longer apply, in `loaded` order. A rule goes when its file is gone, or,
- * without `outsideWorkspace`, when the directory owning it is neither the home directory, nor
- * `cwd` or one of its ancestors, nor inside `cwd`: the agent left that project. A rule is
- * never withdrawn because no touched file matched it this step.
+ * Paths of loaded rules that no longer apply: the file is gone, or (without `outsideWorkspace`)
+ * the agent left the project owning it. A rule no touched file matched this step stays.
  * @param {Iterable<{path: string, owner?: string}>} loaded - rules visible in the session.
  * @param rules - output of {@link selectRules} for this step.
- * @returns {Promise<string[]>} the paths of the rules withdrawn.
+ * @returns {Promise<string[]>}
  */
 export async function withdrawnRules(loaded, rules, { cwd, home = homedir(), outsideWorkspace = DEFAULTS.outsideWorkspace }) {
   const current = new Set(rules.map((rule) => rule.file))
   const left = (owner) => !outsideWorkspace && typeof owner === 'string' && owner !== home
     && !isWithin(owner, cwd) && !isWithin(cwd, owner)
+  const gone = (path) => stat(path).then(() => false, isMissing)
   const withdrawn = []
   for (const { path, owner } of loaded) {
-    if (current.has(path)) continue
-    if (left(owner)) withdrawn.push(path)
-    else {
-      try {
-        await stat(path)
-      } catch (error) {
-        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') withdrawn.push(path)
-      }
-    }
+    if (!current.has(path) && (left(owner) || await gone(path))) withdrawn.push(path)
   }
   return withdrawn
 }
@@ -436,10 +395,8 @@ const INTRO = 'The following rules apply to your work. Follow them like workspac
 const frame = (inner) => `<system-reminder>\n\n${inner}\n\n</system-reminder>`
 
 /**
- * Render the rules not yet visible in the session as one model-facing reminder. The intro, the
- * frame and the rule sections fit in `maxBytes`; rules that do not fit are named in a short
- * notice instead (at most {@link MAX_NOTICE_NAMES} names), which comes on top, as does the line
- * naming the `withdrawn` rules.
+ * The rules not yet visible in the session as one reminder. The intro and the rule sections fit
+ * in `maxBytes`; the withdrawn line and the notice naming the rules that did not fit come on top.
  * @param rules - output of {@link selectRules}.
  * @param loaded - Map of rule file → digest already visible in the session.
  * @param withdrawn - paths from {@link withdrawnRules}, recorded with a `null` digest.
@@ -475,13 +432,13 @@ export function renderRules(rules, loaded, { maxBytes = DEFAULTS.maxBytes, home 
     sections.push(section)
   }
   if (included.length === 0) return undefined
-  const gone = withdrawn.length > 0
+  const withdrawnLine = withdrawn.length > 0
     ? [`Rules no longer apply: ${withdrawn.map((path) => displayPath(path, home)).join('; ')}. Ignore them from now on.`]
     : []
   const named = skipped.slice(0, MAX_NOTICE_NAMES)
   if (skipped.length > named.length) named.push(`${skipped.length - named.length} more`)
   const notice = skipped.length > 0 ? [`Rules not loaded: ${named.join('; ')}. Read the file when its subject comes up.`] : []
   // Escaped as a whole: a body, a glob or a folder name could otherwise close the frame.
-  const inner = [INTRO, ...gone, ...sections, ...notice].join('\n\n').replace(CLOSING_TAG, '<\\/system-reminder>')
+  const inner = [INTRO, ...withdrawnLine, ...sections, ...notice].join('\n\n').replace(CLOSING_TAG, '<\\/system-reminder>')
   return { text: frame(inner), included }
 }

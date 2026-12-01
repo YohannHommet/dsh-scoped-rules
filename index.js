@@ -1,10 +1,8 @@
 /**
  * scoped-rules: inject `.agents/rules/**\/*.md` into each agent's context.
  *
- * Rules without `paths:` enter before the agent's first request; rules with `paths:` enter
- * at the first step after the agent read, wrote or edited a matching file. The session log
- * is the only record of what is loaded: each injected message names its rules and their
- * digests in its source, so resume, fork and compaction need no plugin state.
+ * The session log is the only record of what is loaded: each injected message lists its rules
+ * and their digests in its source, so resume, fork and compaction need no plugin state.
  */
 import { homedir } from 'node:os'
 import { resolve, sep } from 'node:path'
@@ -32,9 +30,8 @@ function expandHome(path) {
 }
 
 /**
- * Rule file → `{path, digest, owner?}` for every rule the model sees: the scoped-rules messages
- * of the session surface, then those of the step's batch. A `null` digest withdraws a rule.
- * The log is not trusted: an entry of another shape is ignored.
+ * Rule file → `{path, digest, owner?}` for every rule the model sees, from the session surface
+ * then the step's batch. A `null` digest withdraws a rule; a malformed entry is ignored.
  */
 function loadedRules(agent, batch) {
   const loaded = new Map()
@@ -54,26 +51,23 @@ function loadedRules(agent, batch) {
   return loaded
 }
 
-/** Whether every rule of `rules` (a message's `source.rules`) shows in `loaded`. */
+/** Whether every entry of a message's `source.rules` shows in `loaded`. */
 function delivered(rules, loaded) {
   return rules.every((rule) => (rule.digest === null ? !loaded.has(rule.path) : loaded.get(rule.path)?.digest === rule.digest))
 }
 
 export function apply(ctx, config) {
   const options = Config(config)
-  // Per agent: files touched since its last step (`pending`), and the files whose rules were
-  // added to a step that may not have run (`owed`). A step can still be cancelled or rejected
-  // after this plugin added its rules, so those files are taken again until the rules show in
-  // the session log. Losing this state on restart only delays a scoped rule until the next touch.
+  // `owed`: files whose rules went into a step that may still be cancelled or rejected. They are
+  // taken again until those rules show in the log; a restart only delays them to the next touch.
   const touches = new WeakMap()
   const touchesOf = (agent) => {
     let state = touches.get(agent)
     if (state === undefined) touches.set(agent, state = { pending: new Set(), owed: undefined })
     return state
   }
-  // Parsed rule files, checked against their size and times, shared by every agent.
   const cache = new Map()
-  // A broken rule file or folder is reported once, not at every step of every agent.
+  // Once per problem, not at every step of every agent.
   const reported = new Set()
   const onError = (path, error) => {
     const key = `${path}\0${error.code ?? error.message}`
@@ -98,8 +92,8 @@ export function apply(ctx, config) {
   ctx.on('agent/pre-step', async ({ agent, messages, step, signal }, next) => {
     const decision = await next()
     if (decision.kind === 'reject' || signal.aborted) return decision
-    // An empty first step makes no request, and an emptied continuation ends the turn: adding
-    // a message would make a request the loop meant to skip. The touches wait for a real step.
+    // An empty first step makes no request and an emptied continuation ends the turn: a message
+    // here would add a request. The touches wait for a step that runs.
     if (decision.messages.length === 0 && (step === 1 || messages.length > 0)) return decision
     // Taken before the rules load: a file touched meanwhile belongs to the next step.
     const state = touchesOf(agent)
@@ -122,14 +116,13 @@ export function apply(ctx, config) {
         content: [{ type: 'text', text: rendered.text }],
         source: { kind: SOURCE_KIND, form: 'instructions', rules: rendered.included },
       })
-      // Right after the claimed messages, so the user's prompt precedes the rules.
+      // After the claimed messages, so the user's prompt comes before the rules.
       const lastClaimed = decision.messages.findLastIndex((entry) => messages.includes(entry))
       return { ...decision, messages: decision.messages.toSpliced(lastClaimed + 1, 0, message) }
     } catch (error) {
-      // The rules of these files are still owed: the next step retries them.
       for (const path of taken) state.pending.add(path)
       if (signal.aborted) throw error
-      // A broken rules folder or log must never block the agent: the step runs without the rules.
+      // A broken rules folder or log never blocks the agent: the step runs without new rules.
       ctx.logger.warn('scoped-rules: rules not loaded for this step: %o', error)
       return decision
     }
