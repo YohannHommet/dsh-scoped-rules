@@ -162,7 +162,7 @@ The same message may also carry:
 
 Cost:
 
-- Context: each rule enters the context once per session, again only when it changes or compaction dropped it. One message holds at most `maxBytes`.
+- Context: each rule enters the context once per session, again only when it changes or compaction dropped it. The intro and rules of one message fit in `maxBytes`; the short notices come on top.
 - Prompt cache: the message joins the current step. Earlier messages and the system prompt do not change.
 - Time: each agent step lists the rules folders and checks each rule file's size and modification time; unchanged files are not read again. Measured on Linux: about 6 ms per step with 4 rule files, 18 ms with 51.
 
