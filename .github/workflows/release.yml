@@ -55,7 +55,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
-          registry-url: https://registry.npmjs.org
       # Each step below can run again: a re-run after a failure resumes where it stopped.
       - name: Create a draft GitHub release with the tarball
         run: |
@@ -69,10 +68,10 @@ jobs:
           if curl -fs -o /dev/null "https://registry.npmjs.org/dsh-scoped-rules/${GITHUB_REF_NAME#v}"; then
             echo "dsh-scoped-rules@${GITHUB_REF_NAME#v} is on npm already."
           else
+            # OIDC trusted publishing: npm detects the GitHub Actions identity and
+            # exchanges it for short-lived credentials, so no token is stored.
             npm publish dsh-scoped-rules.tgz --provenance --access public
           fi
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Publish the GitHub release
         run: gh release edit "$GITHUB_REF_NAME" --draft=false
       # A first publish can print success and still leave a placeholder or a tarball that is not served yet.
