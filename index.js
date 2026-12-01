@@ -10,7 +10,7 @@ import { homedir } from 'node:os'
 import { resolve, sep } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { Config } from './config.js'
-import { renderRules, selectRules } from './rules.js'
+import { renderRules, selectRules, withdrawnRules } from './rules.js'
 
 export { Config }
 export const name = 'scoped-rules'
@@ -22,7 +22,7 @@ const FILE_TOUCH_TOOLS = new Set(['read', 'write', 'edit'])
 function touchedPath(exec) {
   if (!FILE_TOUCH_TOOLS.has(exec.name)) return undefined
   const path = exec.arguments?.file_path
-  return typeof path === 'string' && path.trim().length > 0 ? path.trim() : undefined
+  return typeof path === 'string' && path.trim().length > 0 ? path : undefined
 }
 
 /** `~` and `~/x` name the home directory, as DSH's file tools read them. */
@@ -31,19 +31,32 @@ function expandHome(path) {
   return path
 }
 
-/** Rule file → digest for every scoped-rules message visible to the model, oldest first. */
-function loadedRules(agent, claimed) {
+/**
+ * Rule file → `{path, digest, owner?}` for every rule the model sees: the scoped-rules messages
+ * of the session surface, then those of the step's batch. A `null` digest withdraws a rule.
+ * The log is not trusted: an entry of another shape is ignored.
+ */
+function loadedRules(agent, batch) {
   const loaded = new Map()
   const record = (message) => {
-    if (message?.source?.kind !== SOURCE_KIND) return
-    for (const rule of message.source.rules ?? []) loaded.set(rule.path, rule.digest)
+    if (message?.source?.kind !== SOURCE_KIND || !Array.isArray(message.source.rules)) return
+    for (const rule of message.source.rules) {
+      if (typeof rule?.path !== 'string') continue
+      if (rule.digest === null) loaded.delete(rule.path)
+      else if (typeof rule.digest === 'string') loaded.set(rule.path, rule)
+    }
   }
   for (const seq of agent.session.surface.nodes) {
     const event = agent.session.eventAt(seq)
     if (event?.type === 'user/message') record(event.data)
   }
-  for (const message of claimed) record(message)
+  for (const message of batch) record(message)
   return loaded
+}
+
+/** Whether every rule of `rules` (a message's `source.rules`) shows in `loaded`. */
+function delivered(rules, loaded) {
+  return rules.every((rule) => (rule.digest === null ? !loaded.has(rule.path) : loaded.get(rule.path)?.digest === rule.digest))
 }
 
 export function apply(ctx, config) {
@@ -88,33 +101,35 @@ export function apply(ctx, config) {
     // An empty first step makes no request, and an emptied continuation ends the turn: adding
     // a message would make a request the loop meant to skip. The touches wait for a real step.
     if (decision.messages.length === 0 && (step === 1 || messages.length > 0)) return decision
-    // Taken before any await: a file touched while the rules load belongs to the next step.
+    // Taken before the rules load: a file touched meanwhile belongs to the next step.
     const state = touchesOf(agent)
-    const loaded = loadedRules(agent, decision.messages)
-    const { owed } = state
-    const delivered = owed === undefined || owed.rules.every((rule) => loaded.get(rule.path) === rule.digest)
-    const taken = [...new Set([...(delivered ? [] : owed.files), ...state.pending])]
+    const { owed, pending } = state
     state.owed = undefined
     state.pending = new Set()
+    let taken = [...new Set([...(owed?.files ?? []), ...pending])]
     try {
+      const loaded = loadedRules(agent, decision.messages)
+      if (owed !== undefined && delivered(owed.rules, loaded)) taken = [...pending]
       const cwd = await ctx.workingDirectory.ensure(agent, signal)
       const rules = await selectRules({ cwd, touched: taken, config: options, cache, signal, onError })
+      const withdrawn = await withdrawnRules(loaded.values(), rules, { cwd, outsideWorkspace: options.outsideWorkspace })
       signal.throwIfAborted()
-      const rendered = renderRules(rules, loaded, options)
+      const digests = new Map([...loaded].map(([path, rule]) => [path, rule.digest]))
+      const rendered = renderRules(rules, digests, { ...options, withdrawn })
       if (rendered === undefined) return decision
       state.owed = { files: taken, rules: rendered.included }
       const message = createUserMessage({
         content: [{ type: 'text', text: rendered.text }],
         source: { kind: SOURCE_KIND, form: 'instructions', rules: rendered.included },
       })
-      // Right after the claimed batch, so the user's prompt precedes the rules.
+      // Right after the claimed messages, so the user's prompt precedes the rules.
       const lastClaimed = decision.messages.findLastIndex((entry) => messages.includes(entry))
       return { ...decision, messages: decision.messages.toSpliced(lastClaimed + 1, 0, message) }
     } catch (error) {
       // The rules of these files are still owed: the next step retries them.
       for (const path of taken) state.pending.add(path)
       if (signal.aborted) throw error
-      // A broken rules folder must never block the agent: the step runs without the rules.
+      // A broken rules folder or log must never block the agent: the step runs without the rules.
       ctx.logger.warn('scoped-rules: rules not loaded for this step: %o', error)
       return decision
     }

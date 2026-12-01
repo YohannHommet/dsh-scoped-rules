@@ -18,3 +18,9 @@ for (const rulesDir of ['/etc', 'C:/rules', '\\rules', '..', '../rules', 'a/../.
     assert.throws(() => Config({ rulesDir }))
   })
 }
+
+for (const key of ['maxBytes', 'maxFileBytes']) {
+  test(`${key} rejects 0`, () => {
+    assert.throws(() => Config({ [key]: 0 }))
+  })
+}
