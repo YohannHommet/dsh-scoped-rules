@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-03
+
+### Fixed
+
+- The `@deepseek-ai/*` peers are optional, so pnpm no longer installs them. That installation failed with `ERR_PNPM_NO_MATCHING_VERSION` on `@deepseek-ai/dsh-llm` (the `^0.2.2-rc.5` range is resolved without prereleases, and the harness publishes prereleases only). The plugin still loads them from the running DSH installation.
+
 ## [1.0.0] - 2026-12-01
 
 ### Added
@@ -23,3 +29,4 @@ All notable changes to this project are documented here. The format follows [Kee
 - English and Chinese display text.
 
 [1.0.0]: https://github.com/YohannHommet/dsh-scoped-rules/releases/tag/v1.0.0
+[1.0.1]: https://github.com/YohannHommet/dsh-scoped-rules/releases/tag/v1.0.1

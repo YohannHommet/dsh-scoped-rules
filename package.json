@@ -1,6 +1,6 @@
 {
   "name": "dsh-scoped-rules",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Path-scoped Markdown rules for DeepSeek Harness agents: .agents/rules folders, loaded per directory and per touched file.",
   "keywords": [
     "dsh",
@@ -46,6 +46,14 @@
   "peerDependencies": {
     "@deepseek-ai/dsh-llm": "^0.2.2-rc.5 || >=0.2.3-0 <0.2.4-0",
     "@deepseek-ai/schemastery": "^3.19.0 || >=3.20.0-0 <3.21.0-0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-llm": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
