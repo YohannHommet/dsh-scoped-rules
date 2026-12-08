@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- A `bash` command counts as touching the files it names, so a scoped rule loads when the agent works through the shell. A command that fails still counts.
+- A `paths:` glob starting with `!` excludes files the rule's other globs match.
+
 ## [1.0.1] - 2026-12-03
 
 ### Fixed

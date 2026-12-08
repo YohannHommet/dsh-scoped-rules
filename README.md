@@ -9,7 +9,7 @@ English | [中文](README.zh.md) | [Changelog](CHANGELOG.md)
 
 Path-scoped Markdown rules for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) agents.
 
-Put Markdown files in `.agents/rules/` folders: in your home directory, in a project, or in a folder that holds several projects. Every agent, subagents included, gets the rules of the folders it works under. A rule with `paths:` globs in its frontmatter loads only once the agent reads, writes or edits a matching file, so a Go style guide stays out of the context until the agent opens Go code.
+Put Markdown files in `.agents/rules/` folders: in your home directory, in a project, or in a folder that holds several projects. Every agent, subagents included, gets the rules of the folders it works under. A rule with `paths:` globs in its frontmatter loads only once the agent reads, writes or edits a matching file, or names it in a `bash` command, so a Go style guide stays out of the context until the agent opens Go code.
 
 DSH already loads `AGENTS.md` and `CLAUDE.md`. This plugin adds rules split by topic and by file type, the way `.claude/rules/` and `.cursor/rules/` work in other tools. It adds no tool and does not change the system prompt: a rule arrives as a message when it starts to apply, in subagents too.
 
@@ -83,6 +83,7 @@ paths:
 Format with gofmt. Wrap errors with %w.
 ```
 
+- A glob starting with `!` excludes: `["**/*.php", "!**/vendor/**"]` matches PHP files outside `vendor`. A rule needs at least one plain glob.
 - `paths:` takes a YAML list, an inline list (`paths: ["src/**", "*.{ts,tsx}"]`) or one string. A comma inside braces stays in its glob.
 - `globs:` is read the same way.
 - `alwaysApply: true` makes the rule always apply, whatever `paths:` or `globs:` holds.
@@ -125,7 +126,8 @@ Two more cases:
 - Before the agent's first model request, and at each later step when a new rule applies.
 - Each rule loads once per session. A rule whose file changed loads again, marked as updated.
 - The session log records which rules are loaded. Resume and fork keep that record. If compaction drops an injected rule from the context, an always-on rule of the home folder or of the working directory's folders loads again at the next step; any other rule loads again at the next touch of a matching file.
-- Only the `read`, `write` and `edit` tools count as touches. A path is resolved when the tool runs, `~/` included, the way DSH's file tools read it. A file reached through a shell command (`cat`, `sed`) does not trigger a scoped rule.
+- The `read`, `write` and `edit` tools count as touches. A path is resolved when the tool runs, `~/` included, the way DSH's file tools read it.
+- A `bash` command counts as touching the files it names: words that end with an extension starting with a letter, or name a dotfile, joined to a `cd <dir>` earlier in the command (a subshell's `cd` ends with it) and to the call's `workdir`. Quotes, redirections, `file:line` suffixes, `--opt=` and `VAR=` prefixes and `$HOME` are read through. Words with a glob, another variable or a colon (a git ref, a remote, a URL), versions such as `node@22.1`, flags and words without an extension are skipped, and so are the paths the command prints: `ls` and `find` touch nothing. A command that fails still counts. A domain such as `docs.rs` reads as a file.
 
 A loaded rule is withdrawn when it no longer applies:
 
@@ -202,7 +204,7 @@ Limits that hold whatever a repository contains:
 
 | Symptom | Cause and fix |
 |---|---|
-| A `paths:` rule never loads | Only `read`, `write` and `edit` count; a file opened with `cat` does not. Globs match relative to the directory that owns the rules folder. `*` and `**` skip names starting with a dot: write `.github/**`. |
+| A `paths:` rule never loads | Only `read`, `write`, `edit` and the files a `bash` command names count; a file a command finds through a glob or a variable (`cat $f`, `*.go`) does not. Globs match relative to the directory that owns the rules folder. `*` and `**` skip names starting with a dot: write `.github/**`. |
 | A rule never loads at all | Look in the DSH log for `scoped-rules: skipped <path>: <reason>`. Names starting with `.` or `_`, and files matching `exclude`, are skipped without a message. |
 | A cloned repository's rules do not load | With the default `outsideWorkspace: false`, only the working directory's parents and the folders down to a touched file count. Start the session in that repository. |
 | `(message budget reached)` | Raise `maxBytes`, or give rules a `paths:` so fewer load at once. |
