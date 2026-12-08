@@ -1,14 +1,16 @@
 /**
  * scoped-rules: inject `.agents/rules/**\/*.md` into each agent's context.
  *
+ * Scoped rules enter after the agent reads, writes or edits a matching file, or names it in a
+ * `bash` command.
  * The session log is the only record of what is loaded: each injected message lists its rules
  * and their digests in its source, so resume, fork and compaction need no plugin state.
  */
 import { homedir } from 'node:os'
-import { resolve, sep } from 'node:path'
+import { isAbsolute, join, resolve, sep } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { Config } from './config.js'
-import { renderRules, selectRules, withdrawnRules } from './rules.js'
+import { commandPaths, renderRules, selectRules, withdrawnRules } from './rules.js'
 
 export { Config }
 export const name = 'scoped-rules'
@@ -16,11 +18,18 @@ export const inject = ['workingDirectory']
 
 const SOURCE_KIND = 'scoped-rules'
 const FILE_TOUCH_TOOLS = new Set(['read', 'write', 'edit'])
+const SHELL_TOOLS = new Set(['bash'])
 
-function touchedPath(exec) {
-  if (!FILE_TOUCH_TOOLS.has(exec.name)) return undefined
-  const path = exec.arguments?.file_path
-  return typeof path === 'string' && path.trim().length > 0 ? path : undefined
+/** Paths a tool call touched, relative to the session's working directory unless absolute. */
+function touchedPaths(exec) {
+  const args = exec.arguments ?? {}
+  if (SHELL_TOOLS.has(exec.name)) {
+    if (typeof args.command !== 'string') return []
+    const workdir = typeof args.workdir === 'string' ? expandHome(args.workdir) : ''
+    return commandPaths(args.command).map((path) => (isAbsolute(path) ? path : join(workdir, path)))
+  }
+  if (!FILE_TOUCH_TOOLS.has(exec.name)) return []
+  return typeof args.file_path === 'string' && args.file_path.trim().length > 0 ? [expandHome(args.file_path)] : []
 }
 
 /** `~` and `~/x` name the home directory, as DSH's file tools read them. */
@@ -77,15 +86,16 @@ export function apply(ctx, config) {
   }
 
   ctx.on('tools/result', (exec, result) => {
-    if (result.isError || exec.agent === undefined || exec.signal?.aborted) return
-    const path = touchedPath(exec)
-    if (path === undefined) return
+    // A shell command that exits non-zero (a failing test, a grep without match) still touched its files.
+    if ((result.isError && !SHELL_TOOLS.has(exec.name)) || exec.agent === undefined || exec.signal?.aborted) return
+    const paths = touchedPaths(exec)
+    if (paths.length === 0) return
     try {
       // Resolved now: the working directory may change before the next step.
       const cwd = ctx.workingDirectory.get(exec.agent.session)
-      touchesOf(exec.agent).pending.add(resolve(cwd, expandHome(path)))
+      for (const path of paths) touchesOf(exec.agent).pending.add(resolve(cwd, path))
     } catch (error) {
-      ctx.logger.warn('scoped-rules: touch of %s not recorded: %o', path, error)
+      ctx.logger.warn('scoped-rules: touch of %s not recorded: %o', paths.join(', '), error)
     }
   })
 

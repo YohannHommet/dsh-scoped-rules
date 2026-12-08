@@ -61,7 +61,9 @@ function harness({ ensure = async () => project, directory = () => project, conf
   const tool = (name, file_path, result = {}, signal = new AbortController().signal) =>
     handlers['tools/result']({ name, arguments: { file_path }, agent, signal }, result)
   const touch = (file_path, result) => tool('read', file_path, result)
-  return { agent, drop, log, prompt, step, tool, touch, warnings }
+  const shell = (command, { workdir, result = {} } = {}) =>
+    handlers['tools/result']({ name: 'bash', arguments: { command, workdir }, agent, signal: new AbortController().signal }, result)
+  return { agent, drop, log, prompt, shell, step, tool, touch, warnings }
 }
 
 const injected = (decision) => decision.messages.filter((m) => m.source?.kind === 'scoped-rules')
@@ -122,6 +124,26 @@ test('a failed tool call touches nothing', async () => {
   const { step, touch } = harness()
   await step({ step: 1 })
   touch('src/main.go', { isError: true })
+
+  const decision = await step()
+
+  assert.deepEqual(injected(decision), [])
+})
+
+test('a file named in a bash command counts as touched, even when the command fails', { skip: process.platform === 'win32' }, async () => {
+  const { step, shell } = harness()
+  await step({ step: 1 })
+  shell(`go vet ./... && cat main.go | head; cat ${join(home, 'notes/todo.md')}`, { workdir: 'src', result: { isError: true } })
+
+  const decision = await step()
+
+  assert.deepEqual(ruleNames(decision), ['.agents/rules/notes.md', 'app/.agents/rules/go.md'])
+})
+
+test('a bash command naming no file touches nothing', async () => {
+  const { step, shell } = harness()
+  await step({ step: 1 })
+  shell('ls src && find . -name "*.go"')
 
   const decision = await step()
 

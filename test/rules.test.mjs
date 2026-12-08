@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/p
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { after, before, test } from 'node:test'
-import { parseRule, renderRules, ruleMatches, selectRules, untrustedReason, withdrawnRules } from '../rules.js'
+import { commandPaths, parseRule, renderRules, ruleMatches, selectRules, untrustedReason, withdrawnRules } from '../rules.js'
 
 // Owner and mode bits, and symbolic links, are POSIX: Windows runs the other tests.
 const posixOnly = { skip: process.platform === 'win32' }
@@ -758,4 +758,60 @@ test('with outsideWorkspace, or without a recorded owner, a rule whose file exis
   const unowned = await withdrawnRules([{ path: file }], [], { cwd: elsewhere, home })
 
   assert.deepEqual([outside, unowned], [[], []])
+})
+
+test('a bash command names files through its words, joined to an earlier cd', posixOnly, () => {
+  const paths = commandPaths("cd ~/repo && sed -i 's/a/b/' src/A.php && cat >out/B.ts; git diff -- 'c d/C.vue' | head -5", '/h')
+
+  assert.deepEqual(paths, ['/h/repo/src/A.php', '/h/repo/out/B.ts', '/h/repo/c d/C.vue'])
+})
+
+test('an absolute cd replaces the directory, a bare cd goes home and cd - falls back to the working one', posixOnly, () => {
+  assert.deepEqual(commandPaths('cd a; cd /b/c; cat x.ts', '/h'), ['/b/c/x.ts'])
+  assert.deepEqual(commandPaths('cd; cat y.ts', '/h'), ['/h/y.ts'])
+  assert.deepEqual(commandPaths('cd a && cd - && cat z.ts', '/h'), ['z.ts'])
+  assert.deepEqual(commandPaths('cd -P $HOME/x && cat w.ts; cd "$DIR" && cat v.ts', '/h'), ['/h/x/w.ts', 'v.ts'])
+})
+
+test('redirections, subshells and quotes split words as the shell does', posixOnly, () => {
+  const paths = commandPaths('cat a.ts>b.ts 2>err.log; (cd sub && cat q.ts); echo "$(cat r.ts)"; grep -E "x|y" s.ts')
+
+  assert.deepEqual(paths, ['a.ts', 'b.ts', 'err.log', 'sub/q.ts', 's.ts'])
+})
+
+test('a heredoc body and a comment are text, not words', () => {
+  assert.deepEqual(commandPaths('cat <<EOF > out.md\nsee x.go\nEOF\ncat y.go # not u.go\ncat t.go'), ['out.md', 'y.go', 't.go'])
+})
+
+test('line and test suffixes, option and variable prefixes and $HOME are read through', posixOnly, () => {
+  const paths = commandPaths('grep -n foo app/X.php:120:4 --file=list.txt; FOO=env.yml pytest t.py::test_a; cat $HOME/h.ts .gitignore', '/h')
+
+  assert.deepEqual(paths, ['app/X.php', 'list.txt', 'env.yml', 't.py', '/h/h.ts', '.gitignore'])
+})
+
+test('globs, variables, flags, URLs, refs, versions and words without an extension are not files', () => {
+  const command = 'find . -name "*.php" -o -name $F.ts; curl https://x.io/a.js; ls src; echo ${A}.py; '
+    + 'git show main:x/y.ts; git clone git@github.com:o/r.git; pnpm add node@22.1 vitest@1.2.3; git log v1.2.3..v1.2.4'
+
+  assert.deepEqual(commandPaths(command), [])
+})
+
+test('a ! glob excludes files a plain glob of the same rule matches', () => {
+  const rule = { owner: '/p', paths: ['**/*.php', '!**/vendor/**'] }
+
+  assert.ok(ruleMatches(rule, '/p/app/A.php'))
+  assert.ok(!ruleMatches(rule, '/p/vendor/x/B.php'))
+  assert.ok(!ruleMatches({ owner: '/p', paths: ['!**/vendor/**'] }, '/p/app/A.php'))
+})
+
+test('a rule whose paths are all ! globs is reported and not loaded', async () => {
+  const home = await tempHome()
+  await mkdir(join(home, '.agents/rules'), { recursive: true })
+  await writeFile(join(home, '.agents/rules/none.md'), '---\npaths: ["!vendor/**"]\n---\nNever.\n')
+  const errors = []
+
+  const rules = await selectRules({ cwd: home, home, touched: [join(home, 'a.ts')], onError: (_, error) => errors.push(error.message) })
+
+  assert.deepEqual(rules, [])
+  assert.match(errors[0], /only ! globs/)
 })

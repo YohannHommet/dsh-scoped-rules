@@ -328,6 +328,7 @@ async function loadRules({ root, owner }, files, { maxFileBytes, exclude, cache,
       if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value)
       if (parsed.problem !== undefined) onError(file, new Error(`${parsed.problem}; rule not loaded`))
       else if (parsed.paths?.length === 0) onError(file, new Error('its paths: key gives no glob; rule not loaded'))
+      else if (parsed.paths?.every((pattern) => pattern.startsWith('!'))) onError(file, new Error('its paths: key gives only ! globs; rule not loaded'))
       else if (parsed.tooLarge || parsed.body.length > 0) rules.push({ file, owner, ...parsed })
     } catch (error) {
       onError(file, error)
@@ -336,12 +337,109 @@ async function loadRules({ root, owner }, files, { maxFileBytes, exclude, cache,
   return rules
 }
 
-/** Whether a scoped rule matches a touched file, relative to the directory owning its root. */
+/**
+ * Whether a scoped rule matches a touched file, relative to the directory owning its root.
+ * A `!glob` entry excludes: the file must match a plain glob and no `!` glob.
+ */
 export function ruleMatches(rule, file) {
   if (rule.paths === null) return true
   if (!isWithin(rule.owner, file)) return false
   const candidate = posixRelative(rule.owner, file)
-  return rule.paths.some((pattern) => matchesGlob(candidate, pattern))
+  const excluded = rule.paths.some((pattern) => pattern.startsWith('!') && matchesGlob(candidate, pattern.slice(1)))
+  return !excluded && rule.paths.some((pattern) => !pattern.startsWith('!') && matchesGlob(candidate, pattern))
+}
+
+const HEREDOC = /<<-?\s*(['"]?)(\w+)\1([^\n]*\n)[\s\S]*?\n\s*\2[ \t]*(?=\n|$)/g
+// Outside quotes, these end a command (`;&|()` and a newline) or a word (`<>`, blanks).
+const COMMAND_END = new Set([';', '&', '|', '(', ')', '\n'])
+const WORD_END = new Set(['<', '>', ' ', '\t'])
+// A file name ends with an extension that starts with a letter (not `1.2.3`), or is a dotfile.
+const FILE_LIKE = /(^|[\\/])\.\w[\w.-]*$|\.[A-Za-z][A-Za-z0-9]{0,7}$/
+
+/**
+ * The commands of a shell line, each a list of words with their quotes removed, and the `(`
+ * and `)` that open and close a subshell.
+ */
+function shellCommands(command) {
+  const commands = [[]]
+  let word = ''
+  let quote = ''
+  let quoted = false
+  let comment = false
+  const endWord = () => {
+    if (word !== '' || quoted) commands.at(-1).push(word)
+    word = ''
+    quoted = false
+  }
+  for (const char of command.replace(HEREDOC, '$3')) {
+    if (comment) {
+      if (char !== '\n') continue
+      comment = false
+    }
+    if (quote !== '') {
+      if (char === quote) quote = ''
+      else word += char
+    } else if (char === '"' || char === "'") {
+      quote = char
+      quoted = true
+    } else if (char === '#' && word === '' && !quoted) {
+      comment = true
+    } else if (COMMAND_END.has(char)) {
+      endWord()
+      if (char === '(' || char === ')') commands.push(char)
+      if (commands.at(-1).length > 0) commands.push([])
+    } else if (WORD_END.has(char)) {
+      endWord()
+    } else {
+      word += char
+    }
+  }
+  endWord()
+  return commands
+}
+
+/** The file a shell word names, or `undefined` when it does not look like one. */
+function fileWord(raw, home) {
+  const word = raw
+    .replace(/^(--?[\w-]+|[A-Za-z_]\w*)=/, '')
+    .replace(/^[^\s/@]*@/, '')
+    .replace(/^\$(HOME\b|\{HOME\})/, home)
+    .replace(/^~(?=$|\/)/, home)
+    .replace(/(:\d+)+(-\d+)?$|::.*$/, '')
+  if (word.startsWith('-') || /[*?[\]{}$`]/.test(word)) return undefined
+  // A colon past a drive letter marks a ref, a remote or a URL; a backslash escapes outside Windows.
+  if (word.slice(/^[A-Za-z]:[\\/]/.test(word) ? 2 : 0).includes(':')) return undefined
+  if (sep !== '\\' && word.includes('\\')) return undefined
+  return FILE_LIKE.test(word) ? word : undefined
+}
+
+/**
+ * Files a shell command names: the words that look like a file (an extension or a dotfile, no
+ * glob, variable, ref or URL), joined to any `cd <dir>` before them. Relative results are
+ * relative to the command's working directory. Paths the command prints are not counted.
+ */
+export function commandPaths(command, home = homedir()) {
+  const paths = new Set()
+  let base = ''
+  // A `cd` inside a subshell ends with it.
+  const outer = []
+  for (const words of shellCommands(command)) {
+    if (words === '(') outer.push(base)
+    else if (words === ')') base = outer.pop() ?? base
+    if (typeof words === 'string') continue
+    if (words[0] === 'cd') {
+      const target = words.slice(1).find((word) => !/^-[LPe@]+$/.test(word))
+      const dir = target === undefined ? home : target.replace(/^(~|\$HOME\b|\$\{HOME\})(?=$|\/)/, home)
+      // `cd -` or a directory held in a variable is not on the line: fall back to the working directory.
+      base = dir === '-' || /[$`]/.test(dir) ? '' : isAbsolute(dir) ? dir : join(base, dir)
+      continue
+    }
+    for (const raw of words) {
+      const word = fileWord(raw, home)
+      if (word !== undefined) paths.add(isAbsolute(word) ? word : join(base, word))
+    }
+  }
+  return [...paths]
 }
 
 /**
