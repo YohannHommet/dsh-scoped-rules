@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Weekly: a new DSH release can break the plugin with no change here.
+    - cron: '17 6 * * 1'
 
 permissions:
   contents: read
@@ -17,7 +20,7 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         node: ['24', '26']
-        # lockfile: the lowest DSH the peer range accepts. upper: the highest.
+        # lockfile: the lowest DSH the peer range accepts. upper: the newest published (npm dist-tags), so a DSH release that breaks the plugin shows up here.
         deps: [lockfile, upper]
         include:
           - os: windows-latest
@@ -31,9 +34,9 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Use the highest DSH versions of the peer range
+      - name: Use the newest published DSH packages
         if: matrix.deps == 'upper'
-        run: pnpm add -D "@deepseek-ai/dsh-llm@>=0.2.3-0 <0.2.4-0" "@deepseek-ai/schemastery@>=3.20.0-0 <3.21.0-0"
+        run: pnpm add -D "@deepseek-ai/dsh-llm@next" "@deepseek-ai/schemastery@latest"
       - run: pnpm test
 
   package:

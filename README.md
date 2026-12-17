@@ -31,7 +31,7 @@ Installed from the Web UI, the plugin starts without a restart. After a command-
 
 Requirements:
 
-- DSH 0.2.x, from 0.2.2-rc.5 on. The tests run against the 0.2.2-rc.5 DSH packages and the newest 0.2.3 prerelease; the end-to-end check ran on DSH 0.2.3-alpha.2.
+- DSH 0.2.2-rc.5 or later, with no upper limit, so a new DSH release needs no plugin release. The tests run against the 0.2.2-rc.5 DSH packages and the newest published ones (CI, weekly); the end-to-end check ran on DSH 0.3.0-rc.2.
 - Node 24 from 24.22.3, or Node 26.13.1 or later: the versions DSH supports.
 - No model request, network call or file write is added: the plugin only reads rule files.
 
@@ -223,7 +223,7 @@ pnpm test
 
 Node 24 from 24.22.3, or Node 26.13.1 or later: the versions DSH supports. The tests run the rule engine on temporary folders and the plugin entry point with a fake Cordis context.
 
-- CI runs the tests on Linux with Node 24 and 26, with the locked DSH packages and with the highest ones the peer range accepts.
+- CI runs the tests on Linux with Node 24 and 26, with the locked DSH packages and with the newest published ones (`next` and `latest` on npm). A weekly run catches a DSH release that breaks the plugin.
 - CI also runs them on Windows with Node 24. The owner, mode and symbolic link tests are skipped there.
 
 To try a checkout in DSH: **Plugins** > **Add plugin** with the checkout's absolute path.
