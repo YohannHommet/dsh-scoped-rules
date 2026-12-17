@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-17
+
 ### Changed
 
 - `engines.dsh` and the optional `@deepseek-ai/*` peers have no upper limit (`>=0.2.2-rc.5`, `>=3.19.0`). DSH refused the plugin on 0.3.0-rc.2 (`requirements {"engines.dsh":"^0.2.2-rc.5"}`), and every DSH release would have needed a plugin release. CI now runs on the newest published DSH packages, weekly too, to catch a real break.
@@ -41,3 +43,4 @@ All notable changes to this project are documented here. The format follows [Kee
 
 [1.0.0]: https://github.com/YohannHommet/dsh-scoped-rules/releases/tag/v1.0.0
 [1.0.1]: https://github.com/YohannHommet/dsh-scoped-rules/releases/tag/v1.0.1
+[1.1.0]: https://github.com/YohannHommet/dsh-scoped-rules/releases/tag/v1.1.0
